@@ -99,7 +99,7 @@ class SubscriptionManagerDialog(QDialog):
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
 
-        hint = QLabel("安全说明：仅在你手动点击「更新」时拉取链接，绝不在后台静默联网；仅导入合规 VLESS+REALITY 节点。")
+        hint = QLabel("安全说明：手动点击「更新」或开启「订阅自动更新」时拉取链接（偏好设置可关闭）；仅导入合规 VLESS+REALITY 节点。")
         hint.setObjectName("SecondaryText")
         hint.setWordWrap(True)
         root.addWidget(hint)

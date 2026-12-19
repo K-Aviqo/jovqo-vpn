@@ -494,6 +494,11 @@ class AppSettings:
     auto_reconnect_enabled: bool = True
     auto_reconnect_max_retries: int = 5
 
+    # 订阅自动更新（后台定时拉取全部节点订阅）
+    subscription_auto_update_enabled: bool = True
+    subscription_auto_update_interval_hours: int = 12  # 6 | 12 | 24
+    subscription_last_auto_update_at: str = ""  # ISO 时间，上次自动更新尝试时刻
+
     # 流量熔断提醒
     traffic_quota_gb: float = 0.0
     traffic_warn_percent: int = 80
@@ -591,6 +596,13 @@ class AppSettings:
             auto_switch_min_gain_ms=max(10, int(data.get("auto_switch_min_gain_ms") or 50)),
             auto_reconnect_enabled=bool(data.get("auto_reconnect_enabled", True)),
             auto_reconnect_max_retries=max(1, int(data.get("auto_reconnect_max_retries") or 5)),
+            subscription_auto_update_enabled=bool(data.get("subscription_auto_update_enabled", True)),
+            subscription_auto_update_interval_hours=(
+                int(data.get("subscription_auto_update_interval_hours") or 12)
+                if int(data.get("subscription_auto_update_interval_hours") or 12) in (6, 12, 24)
+                else 12
+            ),
+            subscription_last_auto_update_at=str(data.get("subscription_last_auto_update_at") or ""),
             traffic_quota_gb=max(0.0, float(data.get("traffic_quota_gb") or 0.0)),
             traffic_warn_percent=min(99, max(50, int(data.get("traffic_warn_percent") or 80))),
             traffic_breaker_action=str(data.get("traffic_breaker_action") or BreakerAction.WARN_ONLY.value),

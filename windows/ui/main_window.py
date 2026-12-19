@@ -245,6 +245,9 @@ class MainWindow(QMainWindow):
         )
 
         self._traffic_polling = False
+        self._sub_auto_batch_remaining = 0  # 订阅自动更新批次未完成份数（0=无批次）
+        self._sub_auto_batch_ok = 0
+        self._sub_auto_batch_fail = 0
         self._auto_switch_probing = False
         self._reconnecting_state = False
         self._reconnect_generation = 0
@@ -310,6 +313,8 @@ class MainWindow(QMainWindow):
             source="CLIENT",
             level="INFO",
         )
+        # 订阅自动更新：启动后延迟检查（距上次超过间隔立即更新），之后每分钟巡检到期
+        QTimer.singleShot(3000, self._check_subscription_auto_update)
 
     # ------------------------------------------------------------------
     # UI 构建（6 大液态玻璃导航页）
@@ -346,6 +351,11 @@ class MainWindow(QMainWindow):
         self._auto_switch_timer = QTimer(self)
         self._auto_switch_timer.setInterval(max(15, self._settings.auto_switch_interval_sec) * 1000)
         self._auto_switch_timer.timeout.connect(self._run_auto_switch_probe)
+
+        self._sub_auto_timer = QTimer(self)
+        self._sub_auto_timer.setInterval(60 * 1000)
+        self._sub_auto_timer.timeout.connect(self._check_subscription_auto_update)
+        self._sub_auto_timer.start()
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
@@ -1237,6 +1247,13 @@ class MainWindow(QMainWindow):
         self._reconnect_retries_spin.setRange(1, 10)
         self._reconnect_retries_spin.setSuffix(" 次")
 
+        self._sub_auto_chk = QCheckBox("开启订阅自动更新（后台定时拉取全部订阅）")
+        self._sub_auto_interval_combo = QComboBox()
+        for _hrs in (6, 12, 24):
+            self._sub_auto_interval_combo.addItem(f"每 {_hrs} 小时", _hrs)
+        self._sub_auto_last_lbl = QLabel("从未")
+        self._sub_auto_last_lbl.setObjectName("SecondaryText")
+
         self._quota_gb_spin = QDoubleSpinBox()
         self._quota_gb_spin.setRange(0.0, 100000.0)
         self._quota_gb_spin.setDecimals(1)
@@ -1260,6 +1277,9 @@ class MainWindow(QMainWindow):
         pro_form.addRow("防抖次数", self._autoswitch_streak_spin)
         pro_form.addRow("断线自动重连", self._reconnect_chk)
         pro_form.addRow("最大重试次数", self._reconnect_retries_spin)
+        pro_form.addRow("订阅自动更新", self._sub_auto_chk)
+        pro_form.addRow("自动更新间隔", self._sub_auto_interval_combo)
+        pro_form.addRow("上次自动更新", self._sub_auto_last_lbl)
         pro_form.addRow("流量熔断限额", self._quota_gb_spin)
         pro_form.addRow("提前预警", self._quota_warn_spin)
         pro_form.addRow("熔断动作", self._breaker_action_combo)
@@ -1892,6 +1912,13 @@ class MainWindow(QMainWindow):
 
         self._reconnect_chk.setChecked(self._settings.auto_reconnect_enabled)
         self._reconnect_retries_spin.setValue(int(self._settings.auto_reconnect_max_retries))
+
+        self._sub_auto_chk.setChecked(bool(getattr(self._settings, "subscription_auto_update_enabled", True)))
+        idx_sub = self._sub_auto_interval_combo.findData(int(getattr(self._settings, "subscription_auto_update_interval_hours", 12) or 12))
+        if idx_sub >= 0:
+            self._sub_auto_interval_combo.setCurrentIndex(idx_sub)
+        last_auto = str(getattr(self._settings, "subscription_last_auto_update_at", "") or "")
+        self._sub_auto_last_lbl.setText(last_auto.replace("T", " ")[:16] if last_auto else "从未")
 
         self._quota_gb_spin.setValue(float(self._settings.traffic_quota_gb))
         self._quota_warn_spin.setValue(int(self._settings.traffic_warn_percent))
@@ -2716,7 +2743,30 @@ class MainWindow(QMainWindow):
             return
         self._start_subscription_updates(self._subscriptions, [s.id for s in self._subscriptions])
 
-    def _start_subscription_updates(self, updated_list: list[SubscriptionItem], target_ids: list[str]) -> None:
+    def _check_subscription_auto_update(self) -> None:
+        """订阅自动更新到期检查：启动时与每分钟巡检调用，失败静默等下个周期。"""
+        if not bool(getattr(self._settings, "subscription_auto_update_enabled", True)):
+            return
+        if self._sub_auto_batch_remaining > 0:
+            return
+        targets = [s for s in self._subscriptions if not s.is_placeholder()]
+        if not targets:
+            return
+        interval_sec = int(getattr(self._settings, "subscription_auto_update_interval_hours", 12) or 12) * 3600
+        last_raw = str(getattr(self._settings, "subscription_last_auto_update_at", "") or "")
+        if last_raw:
+            try:
+                last_dt = datetime.fromisoformat(last_raw)
+                if (datetime.now() - last_dt).total_seconds() < interval_sec:
+                    return
+            except ValueError:
+                pass
+        self._log_store.append("订阅自动更新：开始拉取全部订阅。", source="CLIENT", level="INFO")
+        self._start_subscription_updates(self._subscriptions, [s.id for s in targets], auto=True)
+
+    def _start_subscription_updates(
+        self, updated_list: list[SubscriptionItem], target_ids: list[str], auto: bool = False
+    ) -> None:
         if self._settings.auto_backup_enabled:
             self._backup_manager.create_backup(note="更新节点订阅前自动备份")
         self._subscriptions = updated_list
@@ -2724,6 +2774,10 @@ class MainWindow(QMainWindow):
         targets = [s for s in self._subscriptions if s.id in target_ids]
         if not targets:
             return
+        if auto:
+            self._sub_auto_batch_remaining = len(targets)
+            self._sub_auto_batch_ok = 0
+            self._sub_auto_batch_fail = 0
         self._sub_update_btn.setEnabled(False)
         self._sub_update_btn.setText("更新中...")
         running = self._runner.is_running
@@ -2753,24 +2807,59 @@ class MainWindow(QMainWindow):
         self._sub_update_btn.setText("更新订阅")
         sub = next((s for s in self._subscriptions if s.id == sub_id), None)
         name = sub.name if sub else sub_id
+        in_auto_batch = self._sub_auto_batch_remaining > 0
         if error:
             self._log_store.append(f"订阅「{name}」失败：{error}", source="CLIENT", level="ERROR")
-            QMessageBox.warning(self, "订阅更新失败", f"{name}：{error}")
+            if not in_auto_batch:
+                QMessageBox.warning(self, "订阅更新失败", f"{name}：{error}")
+            self._finish_sub_auto_item(ok=False)
             return
         nodes_list: list[ProxyNode] = list(new_nodes) if isinstance(new_nodes, list) else []
+        # 保留当前选中节点：新节点 ID 随机生成，按连接身份匹配回选中
+        prev_selected = self._get_selected_node()
         kept = [n for n in self._nodes if n.subscription_id != sub_id]
         had_only_placeholder = len(kept) == 1 and kept[0].is_placeholder()
         self._nodes = kept + nodes_list
         if sub is not None:
             sub.node_count = len(nodes_list)
             sub.last_updated = datetime.now().strftime("%Y-%m-%d %H:%M")
-        if nodes_list and (had_only_placeholder or not self._get_selected_node()):
+        if prev_selected is not None and prev_selected.subscription_id == sub_id and nodes_list:
+            def _identity(n: ProxyNode) -> tuple:
+                return (n.protocol, n.address.lower(), n.port, n.uuid, n.password)
+
+            match = next((n for n in nodes_list if _identity(n) == _identity(prev_selected)), None)
+            if match is None:
+                match = next((n for n in nodes_list if n.name == prev_selected.name), None)
+            self._settings.selected_node_id = (match or nodes_list[0]).id
+            self._store.save_settings(self._settings)
+        elif nodes_list and (had_only_placeholder or not self._get_selected_node()):
             self._settings.selected_node_id = nodes_list[0].id
             self._store.save_settings(self._settings)
         self._store.save_nodes(self._nodes)
         self._store.save_subscriptions(self._subscriptions)
         self._log_store.append(f"订阅「{name}」导入 {len(nodes_list)} 个节点，跳过 {skipped} 项。", source="CLIENT", level="INFO")
         self._refresh_all_views()
+        self._finish_sub_auto_item(ok=True)
+
+    def _finish_sub_auto_item(self, ok: bool) -> None:
+        """自动更新批次计数：全部完成时落盘上次更新时间并汇总日志（失败下个周期重试）。"""
+        if self._sub_auto_batch_remaining <= 0:
+            return
+        if ok:
+            self._sub_auto_batch_ok += 1
+        else:
+            self._sub_auto_batch_fail += 1
+        self._sub_auto_batch_remaining -= 1
+        if self._sub_auto_batch_remaining > 0:
+            return
+        self._settings.subscription_last_auto_update_at = datetime.now().isoformat(timespec="seconds")
+        self._store.save_settings(self._settings)
+        self._log_store.append(
+            f"订阅自动更新完成：成功 {self._sub_auto_batch_ok} 份，失败 {self._sub_auto_batch_fail} 份（失败将在下个周期重试）。",
+            source="CLIENT",
+            level="INFO" if self._sub_auto_batch_fail == 0 else "WARN",
+        )
+        self._refresh_settings_inputs()
 
     def _open_rule_subscription_manager(self) -> None:
         dlg = RuleSubscriptionManagerDialog(self._rule_subs, self._start_rule_sub_updates, parent=self)
@@ -3112,6 +3201,9 @@ class MainWindow(QMainWindow):
         self._settings.auto_reconnect_max_retries = self._reconnect_retries_spin.value()
         self._reconnect.configure(self._settings.auto_reconnect_enabled, self._settings.auto_reconnect_max_retries)
 
+        self._settings.subscription_auto_update_enabled = self._sub_auto_chk.isChecked()
+        self._settings.subscription_auto_update_interval_hours = int(self._sub_auto_interval_combo.currentData() or 12)
+
         self._settings.traffic_quota_gb = float(self._quota_gb_spin.value())
         self._settings.traffic_warn_percent = self._quota_warn_spin.value()
         self._settings.traffic_breaker_action = str(self._breaker_action_combo.currentData() or BreakerAction.WARN_ONLY.value)
@@ -3138,6 +3230,7 @@ class MainWindow(QMainWindow):
         self._apply_theme(self._settings.get_theme())
         self._log_store.append("全部偏好设置已保存到本地。", source="CLIENT", level="INFO")
         self._refresh_all_views()
+        self._check_subscription_auto_update()
         if self._runner.is_running:
             self._connect_vpn()
 
@@ -3160,6 +3253,7 @@ class MainWindow(QMainWindow):
             pool_node_ids=list(old.pool_node_ids),
             encrypt_config_enabled=old.encrypt_config_enabled,
             encrypt_mode=old.encrypt_mode,
+            subscription_last_auto_update_at=str(getattr(old, "subscription_last_auto_update_at", "") or ""),
         )
         self._lang = "zh"
         self._store.save_settings(self._settings)
@@ -3232,7 +3326,7 @@ class MainWindow(QMainWindow):
         self._reconnect_generation += 1
         self._reconnecting_state = False
 
-        for t in (self._uptime_timer, self._traffic_timer, self._auto_switch_timer):
+        for t in (self._uptime_timer, self._traffic_timer, self._auto_switch_timer, self._sub_auto_timer):
             try:
                 t.stop()
             except Exception:
