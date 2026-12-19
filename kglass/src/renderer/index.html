@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="KGlass Hardware & Driver — Liquid Glass Windows hardware diagnostics and official driver manager by K总. Zero ads, zero telemetry." />
+  <title>KGlass 硬件与驱动 — K总</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="stylesheet" href="./styles/liquid-glass.css" />
+</head>
+<body>
+  <div class="liquid-backdrop" aria-hidden="true">
+    <div class="liquid-orb liquid-orb-1"></div>
+    <div class="liquid-orb liquid-orb-2"></div>
+    <div class="liquid-orb liquid-orb-3"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Custom Liquid Glass Titlebar -->
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <div class="brand-mark" aria-hidden="true">K</div>
+        <div class="brand-meta">
+          <span class="brand-name" id="brand-title">KGlass 硬件与驱动</span>
+          <span class="brand-author" id="brand-author">作者：K总</span>
+        </div>
+      </div>
+
+      <div class="titlebar-controls">
+        <!-- Bilingual Toggle -->
+        <div class="glass-segment" role="group" aria-label="Language Switch">
+          <button type="button" id="btn-lang-zh" class="active">中文</button>
+          <button type="button" id="btn-lang-en">EN</button>
+        </div>
+
+        <!-- Liquid Glass Theme Toggle -->
+        <div class="glass-segment" role="group" aria-label="Theme Switch">
+          <button type="button" id="btn-theme-light" class="active">冰川玻璃</button>
+          <button type="button" id="btn-theme-dark">深海玻璃</button>
+        </div>
+
+        <button type="button" class="glass-btn" id="btn-rescan">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" /><polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span id="btn-rescan-label">重新检测</span>
+        </button>
+
+        <button type="button" class="glass-btn" id="btn-export">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span id="btn-export-label">导出报告</span>
+        </button>
+
+        <!-- Frameless Window Controls (Electron desktop) -->
+        <div class="win-btns" id="window-controls">
+          <button type="button" class="win-btn" id="win-min" aria-label="Minimize">
+            <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          </button>
+          <button type="button" class="win-btn" id="win-max" aria-label="Maximize">
+            <svg width="11" height="11" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+          </button>
+          <button type="button" class="win-btn win-btn-close" id="win-close" aria-label="Close">
+            <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Navigation">
+        <nav class="nav-list" id="nav-list"></nav>
+
+        <div class="sidebar-footer">
+          <button type="button" class="privacy-card" id="btn-open-about">
+            <div class="privacy-card-top">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <polyline points="9 12 11 14 15 10"/>
+              </svg>
+              <span id="sidebar-privacy-badge">无广告 · 无上报</span>
+            </div>
+            <div class="privacy-card-sub" id="sidebar-author-line">作者：K总 · v1.0.0</div>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main-content" id="main-content" tabindex="0">
+        <!-- Rendered dynamically by app.js -->
+      </main>
+    </div>
+  </div>
+
+  <!-- Privacy & About Modal -->
+  <div class="modal-overlay" id="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+    <div class="modal-card">
+      <div class="card-section-head">
+        <div>
+          <h2 class="card-section-title" id="about-modal-title">关于 KGlass 硬件与驱动</h2>
+          <div class="card-section-hint" id="about-modal-meta">作者：K总 · v1.0.0 · MIT License</div>
+        </div>
+        <span class="chip chip-ok" id="about-modal-chip">无广告 · 无上报</span>
+      </div>
+      <h3 style="font-size: 13.5px; font-weight: 650; margin-top: 10px;" id="about-privacy-heading">零广告 · 零上报隐私承诺</h3>
+      <ul class="modal-list" id="about-privacy-list"></ul>
+      <div style="display: flex; justify-content: flex-end;">
+        <button type="button" class="glass-btn glass-btn-primary" id="btn-close-about">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

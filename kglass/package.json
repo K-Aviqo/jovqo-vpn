@@ -1,0 +1,72 @@
+{
+  "name": "kglass-hardware",
+  "productName": "KGlass Hardware & Driver",
+  "version": "1.0.0",
+  "description": "Liquid Glass Windows Hardware Diagnostics & Driver Manager (Windows Update + Official Vendor Links). Zero ads, zero telemetry.",
+  "author": "K总",
+  "license": "MIT",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "preview": "node tools/preview-server.js",
+    "test": "node --test tests/*.test.js",
+    "build:win": "electron-builder --win",
+    "build:portable": "electron-builder --win portable"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.kzong.kglass.hardware",
+    "productName": "KGlass Hardware",
+    "copyright": "Copyright © 2026 K总",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "scripts/**/*",
+      "assets/**/*",
+      "package.json",
+      "LICENSE",
+      "README.md"
+    ],
+    "extraResources": [
+      {
+        "from": "scripts/ps",
+        "to": "scripts/ps",
+        "filter": [
+          "**/*.ps1"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker",
+      "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

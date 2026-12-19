@@ -1,0 +1,27 @@
+Aviqo Core
+Copyright (c) 2026 K总 (Aviqo Project — Modifications Only)
+
+================================================================================
+UPSTREAM ATTRIBUTION & MPL-2.0 LICENSE NOTICE
+================================================================================
+
+Aviqo Core is a derivative fork of Project X / XTLS Xray-core:
+  Upstream repository: https://github.com/XTLS/Xray-core
+  Upstream commit    : 8822721 (Xray-core v26.11.9)
+  License            : Mozilla Public License Version 2.0 (MPL-2.0)
+
+All original copyright notices, contributor attributions, and the complete
+Mozilla Public License Version 2.0 text in `LICENSE` are preserved unmodified.
+In accordance with MPL-2.0 Section 3.1 and Section 3.3, all modifications in
+this repository remain licensed under MPL-2.0 and their full source code is
+made available alongside the compiled binary (`aviqo-core.exe`).
+
+Summary of Modifications in Aviqo Core:
+  1. `core/core.go`: Updated VersionStatement() banner to display "Aviqo Core"
+     with explicit attribution "Based on XTLS/Xray-core (MPL-2.0)".
+  2. `main/main.go`, `main/version.go`, `main/run.go`, `main/commands/base/env.go`:
+     Updated CLI executable name (`aviqo-core`) and help descriptions.
+  3. `common/platform/platform.go`: Added `AVIQO_*` environment variable aliases
+     (e.g. `AVIQO_LOCATION_ASSET`) with full backward compatibility for `XRAY_*`.
+  4. Zero modifications to cryptographic primitives, VLESS/ML-KEM-768, REALITY,
+     Vision, VMess, Trojan, or Shadowsocks protocol logic; zero telemetry added.
