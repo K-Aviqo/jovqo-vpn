@@ -20,6 +20,7 @@ jobs:
           test -f "$ZIP"
           rm -rf /tmp/src && mkdir -p /tmp/src
           unzip -q "$ZIP" -d /tmp/src
+          chmod -R u+rwX /tmp/src
           rm -rf /tmp/src/__MACOSX
           SRC=/tmp/src
           mapfile -t ENTRIES < <(find /tmp/src -mindepth 1 -maxdepth 1)
