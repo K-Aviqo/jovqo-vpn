@@ -51,7 +51,7 @@ def fetch_subscription_text(
 
         headers = {
             "Host": f"{host}:{port}" if parsed.port else host,
-            "User-Agent": "Aviqo/4.0",
+            "User-Agent": "JOVQO-VPN/4.0",
             "Accept": "text/plain,*/*",
             "Connection": "close",
         }

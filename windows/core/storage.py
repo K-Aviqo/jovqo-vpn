@@ -1,8 +1,9 @@
-"""Aviqo v4.0 纯本地配置存储（支持明文 JSON 与 DPAPI / AES-256-GCM 加密存储）。"""
+"""JOVQO VPN v4.0 纯本地配置存储（支持明文 JSON 与 DPAPI / AES-256-GCM 加密存储）。"""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from core.crypto_store import (
@@ -54,9 +55,50 @@ class LocalConfigStore:
             return False
 
     def _read_sensitive_json(self, path: Path) -> object:
-        raw_text = path.read_text(encoding="utf-8")
+        raw_text = self._read_text_with_fallback(path)
         plain = decrypt_json_payload(raw_text, master_password=self._master_password)
         return json.loads(plain)
+
+    @staticmethod
+    def _atomic_write(path: Path, text: str) -> None:
+        """原子写：临时文件→校验→留上一版 .bak→替换。断电/崩溃不损坏配置。"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        json.loads(text)  # 写前校验，坏数据绝不落盘
+        tmp = path.with_name(path.name + ".tmp")
+        bak = path.with_name(path.name + ".bak")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            if path.is_file():
+                # 上一版备份（可回滚），备份失败不阻断主写
+                try:
+                    bak.write_bytes(path.read_bytes())
+                except OSError:
+                    pass
+            os.replace(tmp, path)
+        finally:
+            try:
+                if tmp.is_file():
+                    tmp.unlink()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _read_text_with_fallback(path: Path) -> str:
+        """主文件损坏时自动回滚上一版 .bak。"""
+        raw = path.read_text(encoding="utf-8")
+        try:
+            json.loads(raw)
+            return raw
+        except json.JSONDecodeError:
+            bak = path.with_name(path.name + ".bak")
+            if bak.is_file():
+                bak_raw = bak.read_text(encoding="utf-8")
+                json.loads(bak_raw)  # 备份也坏则抛给上层走默认/空
+                return bak_raw
+            raise
 
     def _write_sensitive_json(self, path: Path, payload: object) -> None:
         self._config_dir.mkdir(parents=True, exist_ok=True)
@@ -65,7 +107,7 @@ class LocalConfigStore:
             out = encrypt_json_payload(plain, mode=self._encrypt_mode, master_password=self._master_password)
         else:
             out = plain
-        path.write_text(out, encoding="utf-8")
+        self._atomic_write(path, out)
 
     def load_nodes(self) -> list[ProxyNode]:
         if not self._nodes_path.is_file():
@@ -105,7 +147,7 @@ class LocalConfigStore:
         if not self._rule_subs_path.is_file():
             return []
         try:
-            raw = json.loads(self._rule_subs_path.read_text(encoding="utf-8"))
+            raw = json.loads(self._read_text_with_fallback(self._rule_subs_path))
         except (OSError, json.JSONDecodeError):
             return []
         if not isinstance(raw, list):
@@ -113,18 +155,17 @@ class LocalConfigStore:
         return [RuleSubscriptionItem.from_dict(item) for item in raw if isinstance(item, dict)]
 
     def save_rule_subscriptions(self, rule_subs: list[RuleSubscriptionItem]) -> None:
-        self._config_dir.mkdir(parents=True, exist_ok=True)
-        self._rule_subs_path.write_text(
+        self._atomic_write(
+            self._rule_subs_path,
             json.dumps([r.to_dict() for r in rule_subs], ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
 
     def save_rule_cache(self, sub_id: str, domains: list[str], ips: list[str]) -> None:
         self._rules_cache_dir.mkdir(parents=True, exist_ok=True)
         safe_id = "".join(c for c in sub_id if c.isalnum() or c in ("-", "_")) or "rule"
-        (self._rules_cache_dir / f"{safe_id}.json").write_text(
+        self._atomic_write(
+            self._rules_cache_dir / f"{safe_id}.json",
             json.dumps({"domains": domains, "ips": ips}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
 
     def delete_rule_cache(self, sub_id: str) -> None:
@@ -161,7 +202,7 @@ class LocalConfigStore:
             self.save_settings(settings)
             return settings
         try:
-            raw = json.loads(self._settings_path.read_text(encoding="utf-8"))
+            raw = json.loads(self._read_text_with_fallback(self._settings_path))
         except (OSError, json.JSONDecodeError):
             return AppSettings()
         if not isinstance(raw, dict):
@@ -169,24 +210,22 @@ class LocalConfigStore:
         return AppSettings.from_dict(raw)
 
     def save_settings(self, settings: AppSettings) -> None:
-        self._config_dir.mkdir(parents=True, exist_ok=True)
-        self._settings_path.write_text(
+        self._atomic_write(
+            self._settings_path,
             json.dumps(settings.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
 
     def load_traffic_totals(self) -> tuple[int, int]:
         if not self._traffic_path.is_file():
             return 0, 0
         try:
-            raw = json.loads(self._traffic_path.read_text(encoding="utf-8"))
+            raw = json.loads(self._read_text_with_fallback(self._traffic_path))
             return max(0, int(raw.get("total_up", 0))), max(0, int(raw.get("total_down", 0)))
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return 0, 0
 
     def save_traffic_totals(self, total_up: int, total_down: int) -> None:
-        self._config_dir.mkdir(parents=True, exist_ok=True)
-        self._traffic_path.write_text(
+        self._atomic_write(
+            self._traffic_path,
             json.dumps({"total_up": max(0, int(total_up)), "total_down": max(0, int(total_down))}, indent=2),
-            encoding="utf-8",
         )

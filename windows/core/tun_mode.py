@@ -1,4 +1,4 @@
-"""Aviqo v3.0 TUN 全局虚拟网卡模式管理（支持 Xray 原生 TUN 与 tun2socks 双引擎）。
+"""JOVQO VPN v3.0 TUN 全局虚拟网卡模式管理（支持 Xray 原生 TUN 与 tun2socks 双引擎）。
 
 安全与审计要点：
 - 绝不静默提权；仅在用户明确点击「以管理员身份重启」时通过 Windows ShellExecuteW("runas") 请求 UAC。
@@ -39,7 +39,7 @@ def is_windows_admin() -> bool:
 
 
 def relaunch_as_admin(app_dir: Path, extra_args: list[str] | None = None) -> bool:
-    """在用户明确同意后，以 Windows UAC 管理员身份重新启动 Aviqo。"""
+    """在用户明确同意后，以 Windows UAC 管理员身份重新启动 JOVQO VPN。"""
     if sys.platform != "win32":
         return False
     args_list = list(extra_args or [])
@@ -112,7 +112,7 @@ class Tun2SocksRunner:
         cmd = [
             str(tun2socks_path),
             "-device",
-            f"tun://{iface_name.strip() or 'AviqoTun'}",
+            f"tun://{iface_name.strip() or 'JOVQO VPN Tun'}",
             "-proxy",
             f"socks5://127.0.0.1:{int(socks_port)}",
             "-mtu",

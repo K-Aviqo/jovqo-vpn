@@ -1,4 +1,4 @@
-"""Aviqo v4.0 Xray-core JSON 配置生成器。
+"""JOVQO VPN v4.0 Xray-core JSON 配置生成器。
 
 支持：
 - 多协议出站：VLESS (REALITY+Vision / TLS)、VMess、Trojan、Shadowsocks
@@ -67,10 +67,10 @@ def inspect_assets(
         asset_dir = xray_path.parent
     else:
         asset_dir = base_dir / "bin"
-        if (asset_dir / "aviqo-core.exe").is_file():
-            exe_name = "aviqo-core.exe"
-        elif (asset_dir / "aviqo-core").is_file():
-            exe_name = "aviqo-core"
+        if (asset_dir / "jovqo-vpn-core.exe").is_file():
+            exe_name = "jovqo-vpn-core.exe"
+        elif (asset_dir / "jovqo-vpn-core").is_file():
+            exe_name = "jovqo-vpn-core"
         elif (asset_dir / "xray.exe").is_file():
             exe_name = "xray.exe"
         else:
@@ -204,6 +204,7 @@ def generate_xray_config(
     settings: AppSettings,
     has_geoip: bool = True,
     has_geosite: bool = True,
+    geosite_categories: tuple[str, ...] | None = None,
     rule_sets: list[CachedRuleSet] | None = None,
     enable_native_tun: bool = False,
     pool_nodes: list[ProxyNode] | None = None,
@@ -251,19 +252,27 @@ def generate_xray_config(
         "settings": {"response": {"type": "http"}},
     }
 
+    # DNS 出站：UDP 53 交给内核内置 DNS 模块解析，避免每个查询建代理 UDP 会话堆积
+    dns_outbound: dict[str, Any] = {"tag": "dns-out", "protocol": "dns"}
     if mode == RoutingMode.DIRECT:
-        outbounds = [direct_outbound] + proxy_outbounds + [block_outbound]
+        outbounds = [direct_outbound] + proxy_outbounds + [block_outbound, dns_outbound]
     else:
-        outbounds = proxy_outbounds + [direct_outbound, block_outbound]
+        outbounds = proxy_outbounds + [direct_outbound, block_outbound, dns_outbound]
 
     rules: list[dict[str, Any]] = [
         {"type": "field", "inboundTag": ["api-in"], "outboundTag": "api"}
     ]
 
-    # 1. 可选去广告
+    # 0. UDP 53 走内置 DNS 出站（防泄漏 DNS 已配置时），不建代理会话防 UDP 堆积
+    if settings.dns_anti_leak:
+        rules.append({"type": "field", "port": "53", "network": "udp", "outboundTag": "dns-out"})
+
+    # 1. 可选去广告（精简 Geo 小包不含广告分类时跳过并引导下载全球规则包）
     if settings.block_ads:
-        if has_geosite:
+        if has_geosite and (geosite_categories is None or "CATEGORY-ADS-ALL" in geosite_categories):
             rules.append({"type": "field", "domain": ["geosite:category-ads-all"], "outboundTag": "block"})
+        elif has_geosite:
+            warnings.append("当前为精简 Geo 小包，不含广告分类，已跳过广告拦截；可在「偏好设置 · 可选组件」下载全球规则包。")
         else:
             warnings.append("未找到 geosite.dat，已跳过广告拦截规则。")
 
@@ -298,7 +307,17 @@ def generate_xray_config(
                 continue
             target_kw = proxy_target_field if tag == "proxy" else {"outboundTag": tag}
             if rset.domains:
-                rules.append({"type": "field", "domain": list(rset.domains), **target_kw})
+                domains = list(rset.domains)
+                if geosite_categories is not None:
+                    kept = []
+                    for d in domains:
+                        if d.startswith("geosite:") and d.split(":", 1)[1].upper() not in geosite_categories:
+                            warnings.append(f"精简 Geo 小包不含 {d}，已跳过该规则；可在「偏好设置 · 可选组件」下载全球规则包。")
+                        else:
+                            kept.append(d)
+                    domains = kept
+                if domains:
+                    rules.append({"type": "field", "domain": domains, **target_kw})
             if rset.ips:
                 rules.append({"type": "field", "ip": list(rset.ips), **target_kw})
 
@@ -383,7 +402,7 @@ def generate_xray_config(
             "tag": "tun-in",
             "protocol": "tun",
             "settings": {
-                "name": settings.tun_interface_name.strip() or "AviqoTun",
+                "name": settings.tun_interface_name.strip() or "JOVQO VPN Tun",
                 "MTU": max(1280, min(9000, int(settings.tun_mtu or 1500))),
                 "userLevel": 0,
             },
@@ -400,10 +419,19 @@ def generate_xray_config(
         "stats": {},
         "api": {"tag": "api", "services": ["StatsService"]},
         "policy": {
+            # 会话超时回收：TUN 全系统 UDP 会话空闲 60 秒回收，防 socket 堆积涨内存
+            "levels": {
+                "0": {
+                    "handshake": 4,
+                    "connIdle": 60,
+                    "uplinkOnly": 1,
+                    "downlinkOnly": 1,
+                }
+            },
             "system": {
                 "statsOutboundUplink": True,
                 "statsOutboundDownlink": True,
-            }
+            },
         },
         "inbounds": inbounds,
         "outbounds": outbounds,

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.models import PLACEHOLDER_RULE_URL, RuleSubscriptionItem
-from ui.widgets import LiquidGlassCard
+from ui.widgets import LiquidGlassCard, NoWheelComboBox
 
 
 OUTBOUND_LABELS = {
@@ -53,7 +53,7 @@ class _RuleSubEditDialog(QDialog):
         self._url = QLineEdit(item.url if item else "")
         self._url.setPlaceholderText(PLACEHOLDER_RULE_URL)
 
-        self._outbound = QComboBox()
+        self._outbound = NoWheelComboBox()
         for code, label in OUTBOUND_LABELS.items():
             self._outbound.addItem(label, code)
         if item is not None:
@@ -194,7 +194,7 @@ class RuleSubscriptionManagerDialog(QDialog):
     def _refresh_table(self) -> None:
         self._table.setRowCount(len(self._subs))
         for r, item in enumerate(self._subs):
-            self._table.setItem(r, 0, QTableWidgetItem("✓" if item.enabled else "—"))
+            self._table.setItem(r, 0, QTableWidgetItem("启用" if item.enabled else "停用"))
             self._table.setItem(r, 1, QTableWidgetItem(item.name))
             self._table.setItem(r, 2, QTableWidgetItem(OUTBOUND_LABELS.get(item.target_outbound, item.target_outbound)))
             self._table.setItem(r, 3, QTableWidgetItem(item.url))

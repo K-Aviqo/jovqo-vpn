@@ -1,4 +1,4 @@
-"""Aviqo v4.0 多协议节点编辑弹窗（支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC）。"""
+"""JOVQO VPN v4.0 多协议节点编辑弹窗（支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC）。"""
 
 from __future__ import annotations
 
@@ -32,12 +32,13 @@ from core.models import (
     SUPPORTED_NETWORKS,
     SUPPORTED_SS_METHODS,
 )
+from ui.widgets import NoWheelComboBox, NoWheelSpinBox
 from core.uri_parser import ProxyUriError, parse_proxy_uri
 from ui.widgets import LiquidGlassCard
 
 
 class NodeEditDialog(QDialog):
-    """液态玻璃多协议节点表单，支持 6 种协议 URI 一键离线解析填充。"""
+    """玻璃多协议节点表单，支持 6 种协议 URI 一键离线解析填充。"""
 
     def __init__(self, node: ProxyNode | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -59,6 +60,7 @@ class NodeEditDialog(QDialog):
         imp_layout.setSpacing(6)
         imp_hint = QLabel("支持粘贴 vless:// / vmess:// / trojan:// / ss:// / hy2:// / tuic:// 链接离线解析填充")
         imp_hint.setObjectName("SecondaryText")
+        imp_hint.setWordWrap(True)
         imp_row = QHBoxLayout()
         self._uri_input = QLineEdit()
         self._uri_input.setPlaceholderText("粘贴任意支持协议的分享链接...")
@@ -75,7 +77,7 @@ class NodeEditDialog(QDialog):
         self._form.setContentsMargins(16, 14, 16, 14)
         self._form.setSpacing(9)
 
-        self._proto_combo = QComboBox()
+        self._proto_combo = NoWheelComboBox()
         for pt in ProtocolType:
             self._proto_combo.addItem(pt.label, pt.value)
         self._proto_combo.currentIndexChanged.connect(self._sync_protocol_fields)
@@ -84,7 +86,7 @@ class NodeEditDialog(QDialog):
         self._name_edit.setPlaceholderText("例如：东京节点-01")
         self._address_edit = QLineEdit()
         self._address_edit.setPlaceholderText(PLACEHOLDER_SERVER)
-        self._port_spin = QSpinBox()
+        self._port_spin = NoWheelSpinBox()
         self._port_spin.setRange(1, 65535)
         self._port_spin.setValue(443)
 
@@ -92,20 +94,20 @@ class NodeEditDialog(QDialog):
         self._uuid_edit.setPlaceholderText(PLACEHOLDER_UUID)
         self._password_edit = QLineEdit()
         self._password_edit.setPlaceholderText(PLACEHOLDER_PASSWORD)
-        self._method_combo = QComboBox()
+        self._method_combo = NoWheelComboBox()
         self._method_combo.setEditable(True)
         self._method_combo.addItems(list(SUPPORTED_SS_METHODS))
 
-        self._security_combo = QComboBox()
+        self._security_combo = NoWheelComboBox()
         self._security_combo.addItems(["reality", "tls", "none"])
-        self._network_combo = QComboBox()
+        self._network_combo = NoWheelComboBox()
         self._network_combo.addItems(list(SUPPORTED_NETWORKS))
-        self._flow_combo = QComboBox()
+        self._flow_combo = NoWheelComboBox()
         self._flow_combo.addItems(list(SUPPORTED_FLOWS))
 
         self._sni_edit = QLineEdit()
         self._sni_edit.setPlaceholderText(PLACEHOLDER_SNI)
-        self._fp_combo = QComboBox()
+        self._fp_combo = NoWheelComboBox()
         self._fp_combo.addItems(list(SUPPORTED_FINGERPRINTS))
         self._pbk_edit = QLineEdit()
         self._pbk_edit.setPlaceholderText(PLACEHOLDER_PUBLIC_KEY)
@@ -115,7 +117,7 @@ class NodeEditDialog(QDialog):
         self._obfs_edit = QLineEdit()
         self._obfs_edit.setPlaceholderText("salamander（Hysteria2 可选）")
         self._obfs_pass_edit = QLineEdit()
-        self._cc_combo = QComboBox()
+        self._cc_combo = NoWheelComboBox()
         self._cc_combo.addItems(["bbr", "cubic", "new_reno"])
         self._insecure_chk = QCheckBox("跳过 TLS 证书校验（仅自签证书测试使用，生产不推荐）")
 

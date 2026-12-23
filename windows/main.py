@@ -1,4 +1,4 @@
-"""Aviqo v4.0 客户端入口（作者：K总）。
+"""JOVQO VPN v4.0 客户端入口（作者：JOVQO）。
 
 安全与退出保障：
 - 主密码解锁流程（当本地节点配置启用 AES-256-GCM 主密码加密时）
@@ -36,7 +36,7 @@ def _acquire_single_instance_mutex() -> tuple[bool, int | None]:
         return True, None
     try:
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, "Local\\Aviqo_SingleInstance_Mutex_v4")
+        handle = kernel32.CreateMutexW(None, False, "Local\\JOVQO_VPN_SingleInstance_Mutex_v4")
         if not handle:
             return True, None
         if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
@@ -84,14 +84,15 @@ def main(argv: list[str] | None = None) -> int:
 
     from ui.main_window import MainWindow
 
-    # 高 DPI 精确缩放（125%/150% 不取整发虚）+ 全局清晰字体
+    # 高 DPI 精确缩放（Qt6 默认启用高 DPI；PassThrough 使 125%/150% 不取整发虚）+ 全局清晰字体
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
-    _font = QFont("Microsoft YaHei UI")
-    _font.setPixelSize(14)
-    _font.setWeight(QFont.Weight.Medium)
+    _font = QFont()
+    _font.setFamilies(["Segoe UI", "Microsoft YaHei UI", "PingFang SC"])
+    _font.setPixelSize(15)
+    _font.setWeight(QFont.Weight.DemiBold)
     _font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     _font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
     app.setFont(_font)
@@ -178,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     def _safe_excepthook(exc_type, exc_value, exc_tb) -> None:
         try:
             import datetime
-            crash_path = pathlib.Path.home() / 'Desktop' / 'aviqo_crash.log'
+            crash_path = pathlib.Path.home() / 'Desktop' / 'jovqo_crash.log'
             with crash_path.open('a', encoding='utf-8') as f:
                 f.write(f"\n=== {datetime.datetime.now().isoformat()} ===\n")
                 traceback.print_exception(exc_type, exc_value, exc_tb, file=f)

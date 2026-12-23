@@ -1,4 +1,4 @@
-"""Windows 桌面与开始菜单快捷方式管理器（Aviqo.lnk）。"""
+"""Windows 桌面与开始菜单快捷方式管理器（JOVQO VPN.lnk）。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 
-APP_SHORTCUT_NAME = "Aviqo"
+APP_SHORTCUT_NAME = "JOVQO VPN"
 
 
 @dataclass(frozen=True)
@@ -18,7 +18,7 @@ class ShortcutSpec:
     arguments: str
     working_dir: str
     icon_location: str
-    description: str = "Aviqo - 液态玻璃风格可审计 Xray 客户端"
+    description: str = "JOVQO VPN - 玻璃风格可审计 Xray 客户端"
 
 
 def resolve_shortcut_spec(app_dir: Path, icon_ico: Path) -> ShortcutSpec:
@@ -63,21 +63,21 @@ def _create_windows_lnk(lnk_path: Path, spec: ShortcutSpec) -> None:
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
     ps_script = (
         "$WshShell = New-Object -ComObject WScript.Shell; "
-        "$Shortcut = $WshShell.CreateShortcut($env:AEROLINK_LNK_PATH); "
-        "$Shortcut.TargetPath = $env:AEROLINK_TARGET_PATH; "
-        "$Shortcut.Arguments = $env:AEROLINK_ARGUMENTS; "
-        "$Shortcut.WorkingDirectory = $env:AEROLINK_WORKING_DIR; "
-        "$Shortcut.IconLocation = $env:AEROLINK_ICON_LOCATION; "
-        "$Shortcut.Description = $env:AEROLINK_DESCRIPTION; "
+        "$Shortcut = $WshShell.CreateShortcut($env:JOVQO_VPN_LNK_PATH); "
+        "$Shortcut.TargetPath = $env:JOVQO_VPN_TARGET_PATH; "
+        "$Shortcut.Arguments = $env:JOVQO_VPN_ARGUMENTS; "
+        "$Shortcut.WorkingDirectory = $env:JOVQO_VPN_WORKING_DIR; "
+        "$Shortcut.IconLocation = $env:JOVQO_VPN_ICON_LOCATION; "
+        "$Shortcut.Description = $env:JOVQO_VPN_DESCRIPTION; "
         "$Shortcut.Save()"
     )
     env = os.environ.copy()
-    env["AEROLINK_LNK_PATH"] = str(lnk_path)
-    env["AEROLINK_TARGET_PATH"] = spec.target_path
-    env["AEROLINK_ARGUMENTS"] = spec.arguments
-    env["AEROLINK_WORKING_DIR"] = spec.working_dir
-    env["AEROLINK_ICON_LOCATION"] = spec.icon_location
-    env["AEROLINK_DESCRIPTION"] = spec.description
+    env["JOVQO_VPN_LNK_PATH"] = str(lnk_path)
+    env["JOVQO_VPN_TARGET_PATH"] = spec.target_path
+    env["JOVQO_VPN_ARGUMENTS"] = spec.arguments
+    env["JOVQO_VPN_WORKING_DIR"] = spec.working_dir
+    env["JOVQO_VPN_ICON_LOCATION"] = spec.icon_location
+    env["JOVQO_VPN_DESCRIPTION"] = spec.description
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     proc = subprocess.run(

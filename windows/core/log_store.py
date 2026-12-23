@@ -8,6 +8,8 @@ from datetime import datetime
 import threading
 from typing import Callable
 
+from core.redact import redact_text
+
 
 @dataclass(frozen=True)
 class LogEntry:
@@ -35,7 +37,8 @@ class LogStore:
             timestamp=datetime.now().strftime("%H:%M:%S"),
             source=source.upper(),
             level=level.upper(),
-            message=message.rstrip("\r\n"),
+            # 入仓即打码：界面日志、导出、诊断永不出现节点链接/密钥/订阅 URL
+            message=redact_text(message.rstrip("\r\n")),
         )
         with self._lock:
             self._entries.append(entry)

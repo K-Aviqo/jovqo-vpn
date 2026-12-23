@@ -1,4 +1,4 @@
-"""Windows 开机自启管理器（HKCU\\...\\Run\\Aviqo，无需管理员权限）。"""
+"""Windows 开机自启管理器（HKCU\\...\\Run\\JOVQO VPN，无需管理员权限）。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Protocol
 
 
 RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-APP_RUN_VALUE = "Aviqo"
+APP_RUN_VALUE = "JOVQO VPN"
 
 
 class AutostartBackend(Protocol):

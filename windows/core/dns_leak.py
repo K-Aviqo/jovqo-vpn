@@ -47,7 +47,7 @@ def _query_doh_via_proxy(
             headers={
                 "Host": doh_host,
                 "Accept": "application/dns-json",
-                "User-Agent": "Aviqo/4.0",
+                "User-Agent": "JOVQO-VPN/4.0",
                 "Connection": "close",
             },
         )

@@ -65,7 +65,7 @@ def query_exit_ip(
 
     headers = {
         "Host": f"{host}:{port}" if parsed.port else host,
-        "User-Agent": "Aviqo/3.0",
+        "User-Agent": "JOVQO-VPN/3.0",
         "Accept": "application/json,text/plain",
         "Connection": "close",
     }

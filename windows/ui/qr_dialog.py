@@ -1,4 +1,4 @@
-"""液态玻璃风格多协议节点二维码分享弹窗（100% 本地离线生成）。"""
+"""玻璃风格多协议节点二维码分享弹窗（100% 本地离线生成）。"""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ class QrShareDialog(QDialog):
         uri_box.setReadOnly(True)
         root.addWidget(uri_box)
 
-        privacy_note = QLabel("✓ 二维码由本地离线算法生成，节点密钥绝不上传")
+        privacy_note = QLabel("二维码由本地离线算法生成，节点密钥绝不上传")
         privacy_note.setObjectName("MutedText")
         privacy_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(privacy_note)
@@ -118,7 +118,7 @@ class QrShareDialog(QDialog):
     def _save_png(self) -> None:
         if self._qr_pixmap is None:
             return
-        safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in self._node.name) or "aviqo_node"
+        safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in self._node.name) or "jovqo_node"
         path, _ = QFileDialog.getSaveFileName(self, "保存节点二维码", f"{safe_name}_qr.png", "PNG 图片 (*.png)")
         if not path:
             return

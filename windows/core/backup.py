@@ -52,7 +52,7 @@ class BackupManager:
         self._backup_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now()
         stamp = now.strftime("%Y%m%d-%H%M%S-%f")[:19]
-        out_path = self._backup_dir / f"aviqo-backup-{stamp}.zip"
+        out_path = self._backup_dir / f"jovqo-vpn-backup-{stamp}.zip"
 
         manifest_hashes: dict[str, str] = {}
         with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -73,7 +73,7 @@ class BackupManager:
                     manifest_hashes[rel] = _sha256_bytes(data)
 
             manifest = {
-                "app": "Aviqo",
+                "app": "JOVQO VPN",
                 "version": "4.0.0",
                 "created_at": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "note": note,
@@ -95,7 +95,7 @@ class BackupManager:
         if not self._backup_dir.is_dir():
             return []
         items: list[BackupInfo] = []
-        for zp in sorted(self._backup_dir.glob("aviqo-backup-*.zip"), reverse=True):
+        for zp in sorted(self._backup_dir.glob("jovqo-vpn-backup-*.zip"), reverse=True):
             created = ""
             note = ""
             count = 0
@@ -146,19 +146,23 @@ class BackupManager:
         if not ok:
             raise RuntimeError(f"无法恢复备份：{msg}")
 
-        if create_safety_snapshot:
-            self.create_backup(note="恢复前自动安全快照")
-
+        # 先把目标备份全部读入内存：安全快照的滚动清理可能删掉最旧的目标备份本身
         with zipfile.ZipFile(zip_path, "r") as zf:
             manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
             files_map = manifest.get("files") or {}
-            for rel_name in files_map:
-                # 严防 Zip Slip 路径穿越
-                target = (self._config_dir / rel_name).resolve()
-                if not str(target).startswith(str(self._config_dir.resolve())):
-                    raise RuntimeError(f"检测到非法路径：{rel_name}")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(rel_name))
+            payloads = {rel_name: zf.read(rel_name) for rel_name in files_map}
+
+        if create_safety_snapshot:
+            self.create_backup(note="恢复前自动安全快照")
+
+        config_root = self._config_dir.resolve()
+        for rel_name, data in payloads.items():
+            # 严防 Zip Slip 路径穿越（须在 config 目录之内）
+            target = (self._config_dir / rel_name).resolve()
+            if target != config_root and config_root not in target.parents:
+                raise RuntimeError(f"检测到非法路径：{rel_name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
         return f"已从 {zip_path.name} 成功恢复 {len(files_map)} 个配置文件。"
 
     def delete_backup(self, zip_path: Path) -> None:
@@ -166,7 +170,7 @@ class BackupManager:
             zip_path.unlink()
 
     def _prune_old_backups(self) -> None:
-        backups = sorted(self._backup_dir.glob("aviqo-backup-*.zip"), reverse=True)
+        backups = sorted(self._backup_dir.glob("jovqo-vpn-backup-*.zip"), reverse=True)
         for old in backups[self._max_backups:]:
             try:
                 old.unlink()

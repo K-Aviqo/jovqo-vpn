@@ -44,10 +44,12 @@ def apply_windows_liquid_glass(hwnd: int, dark: bool = True) -> bool:
             ctypes.sizeof(corner_val),
         )
 
-        # Windows 11 22621+ 支持 Acrylic/Mica Alt
+        # 克制版玻璃：用 Mica 实底材质而非 Acrylic 重模糊。
+        # Acrylic 全窗模糊会吃掉小字对比度且滚动/切页反复重绘导致不丝滑；
+        # Mica 保留材质感但底色实、重绘便宜，玻璃只做侧边/顶部装饰。
         build = sys.getwindowsversion().build  # type: ignore[attr-defined]
         if build >= 22621:
-            backdrop = ctypes.c_int(DWMSBT_TRANSIENTWINDOW)
+            backdrop = ctypes.c_int(DWMSBT_MAINWINDOW)
             dwmapi.DwmSetWindowAttribute(
                 ctypes.c_void_p(hwnd),
                 DWMWA_SYSTEMBACKDROP_TYPE,

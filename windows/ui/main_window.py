@@ -1,13 +1,13 @@
-"""Aviqo v4.0 苹果液态玻璃旗舰主窗口（作者：K总）。
+"""JOVQO VPN 主窗口（作者：JOVQO）。
 
 全量功能：
-- 苹果液态玻璃 3 主题 + Windows 11 DWM 原生毛玻璃 + 页面淡入过渡动画
+- 3 主题 + Windows 11 DWM 原生毛玻璃 + 页面淡入过渡动画
 - 双核心引擎（Xray-core + sing-box）支持 6 大协议：VLESS+REALITY+Vision / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC
 - 负载均衡（leastPing/roundRobin/random）+ 故障转移（主备高可用）+ 节点延迟高自动切换 + 断线指数退避自动重连
 - 扫一扫导入节点二维码（屏幕截屏 / 图片文件 / 本地摄像头三合一离线扫码）+ 剪贴板智能批量导入 + 离线二维码分享
 - TUN 虚拟网卡模式 + Windows 系统代理 + 局域网共享（含可选账户认证）
 - Kill Switch 防火墙断线锁死保护 + DNS 防泄漏 DoH 加固与一键检测 + 配置加密存储（DPAPI / AES-256-GCM）+ 自动备份与 SHA-256 校验恢复
-- 流量统计（上传/下载/总计）+ 流量熔断提醒 + 连接时长 + 一键测出口 IP + 节点订阅 + 规则订阅 + 开机自启 + 全局快捷键 + 快捷方式
+- 流量统计（上传/下载/总计）+ 流量熔断提醒 + 连接时长 + 检测出口 IP + 节点订阅 + 规则订阅 + 开机自启 + 全局快捷键 + 快捷方式
 """
 
 from __future__ import annotations
@@ -23,13 +23,14 @@ import tempfile
 import threading
 import time
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QEasingCurve, QEvent, QObject, QPropertyAnimation, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -67,12 +69,14 @@ from core.kill_switch import KillSwitchManager
 from core.lan_share import check_port_available, detect_lan_ipv4_addresses
 from core.latency import (
     find_fastest_node,
+    wait_local_port,
     measure_nodes_tcp_batch,
     measure_proxy_http_latency,
     measure_tcp_latency,
     sort_nodes_by_latency,
 )
 from core.log_store import LogEntry, LogStore
+from core.ota_update import UpdateInfo, apply_update, check_latest
 from core.models import (
     APP_AUTHOR,
     APP_NAME,
@@ -97,7 +101,11 @@ from core.models import (
 )
 from core.paths import AppPaths
 from core.qr_scanner import QrScanError, decode_qr_from_camera, decode_qr_from_image_file
+from core.components import ComponentError, component_status, download_geo_full, download_singbox
+from core.connection_state import ConnectionState, humanize_failure
+from core.diagnostics import build_diagnostic_text
 from core.reconnect import ReconnectManager
+from core.redact import redact_obj, redact_text
 from core.rule_subscription import (
     RuleSubscriptionError,
     fetch_rule_subscription_text,
@@ -109,6 +117,7 @@ from core.storage import LocalConfigStore
 from core.subscription import SubscriptionError, fetch_subscription_text, parse_subscription_content
 from core.system_proxy import SystemProxyManager
 from core.traffic_guard import QuotaStatus, TrafficGuard
+from core.tun_stats import TunCounterTracker, read_adapter_counters
 from core.tun_mode import Tun2SocksRunner, check_tun_readiness, is_windows_admin, relaunch_as_admin
 from core.uri_parser import ProxyUriError, build_proxy_uri, parse_clipboard_nodes, parse_proxy_uri
 from core.xray_config import generate_xray_config, inspect_assets
@@ -123,13 +132,17 @@ from ui.rule_subscription_dialog import RuleSubscriptionManagerDialog
 from ui.styles import build_stylesheet, is_dark_theme
 from ui.subscription_dialog import SubscriptionManagerDialog
 from ui.widgets import (
-    AppleToggleSwitch,
+    CapsuleToggleSwitch,
+    NoWheelComboBox,
+    NoWheelDoubleSpinBox,
+    NoWheelSpinBox,
     BreathingStatusOrb,
     GlassBadge,
     LiquidGlassCard,
     MetricCard,
     TrafficSummaryCard,
     create_app_icon,
+    make_sidebar_icon,
 )
 
 
@@ -170,10 +183,111 @@ class _BridgeSignals(QObject):
     subscription_updated = Signal(str, object, int, str)
     rule_sub_updated = Signal(str, object, object, int, str)
     auto_switch_probe_done = Signal(object)
+    ota_check_done = Signal(object, bool)
+    ota_apply_done = Signal(object)
+    ota_progress = Signal(object)  # OTA 进度事件 dict（core/ota_update.py）
+
+
+def _smooth_scroll(area) -> None:
+    """像素级滚动：滚轮跟手、不整行跳；只调滚动手感，不改任何控件值。"""
+    try:
+        bar = area.verticalScrollBar()
+        bar.setSingleStep(24)
+        bar.setPageStep(320)
+    except Exception:
+        pass
+
+
+def _reduced_motion() -> bool:
+    """Respect Windows animation setting (SPI_GETANIMATION)."""
+    try:
+        import ctypes
+
+        class _AnimInfo(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("iMinAnimate", ctypes.c_int)]
+
+        info = _AnimInfo()
+        info.cbSize = ctypes.sizeof(info)
+        ok = ctypes.windll.user32.SystemParametersInfoW(0x0048, info.cbSize, ctypes.byref(info), 0)
+        return bool(ok) and info.iMinAnimate == 0
+    except Exception:
+        return False
+
+
+
+_OTA_STAGE_ORDER = ("checking", "downloading", "verifying", "backup",
+                    "installing", "done")
+_OTA_STAGE_ZH = {"checking": "检查", "downloading": "下载", "verifying": "校验",
+                 "backup": "备份", "installing": "安装", "done": "完成",
+                 "failed": "失败", "cancelled": "已取消"}
+
+
+class _OtaProgressDialog(QDialog):
+    """OTA 更新进度弹窗：阶段指示 + 百分比大字 + 蓝紫渐变进度条 +
+    已下载/总大小 + 速度 + 剩余时间 + 取消/后台下载；保留温馨提示（仅 VPN）。
+    点窗口关闭 = 转后台下载，不中断更新；真正结束由主窗口 allow_close 后关闭。"""
+
+    def __init__(self, parent, tr, version: str, on_cancel, on_background):
+        super().__init__(parent)
+        self._allow_close = False
+        self.setWindowTitle(tr("软件更新"))
+        self.setModal(False)
+        self.setMinimumWidth(440)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        title = QLabel(tr(f"正在更新到 v{version}"))
+        title.setStyleSheet("font-size:16px;font-weight:700;")
+        lay.addWidget(title)
+        self.steps_lbl = QLabel("")
+        self.steps_lbl.setObjectName("SecondaryText")
+        self.steps_lbl.setWordWrap(True)
+        lay.addWidget(self.steps_lbl)
+        self.percent_lbl = QLabel("0%")
+        self.percent_lbl.setStyleSheet("font-size:34px;font-weight:800;")
+        lay.addWidget(self.percent_lbl)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(12)
+        self.bar.setStyleSheet(
+            "QProgressBar{border:none;border-radius:6px;background:rgba(127,127,160,0.25);}"
+            "QProgressBar::chunk{border-radius:6px;"
+            "background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+            "stop:0 #4f6bff,stop:1 #8b5cf6);}")
+        lay.addWidget(self.bar)
+        self.stage_lbl = QLabel("")
+        lay.addWidget(self.stage_lbl)
+        self.detail_lbl = QLabel("")
+        self.detail_lbl.setObjectName("SecondaryText")
+        self.detail_lbl.setWordWrap(True)
+        lay.addWidget(self.detail_lbl)
+        tip = QLabel(tr(
+            "⚠ 温馨提示：JOVQO VPN 是一款纯净的网络工具，不附带任何服务器资源。"
+            "请根据您的需要自行配置代理服务，并请遵守当地法律法规。"))
+        tip.setWordWrap(True)
+        tip.setObjectName("SecondaryText")
+        lay.addWidget(tip)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.background_btn = QPushButton(tr("后台下载"))
+        self.background_btn.clicked.connect(on_background)
+        row.addWidget(self.background_btn)
+        self.cancel_btn = QPushButton(tr("取消更新"))
+        self.cancel_btn.clicked.connect(on_cancel)
+        row.addWidget(self.cancel_btn)
+        lay.addLayout(row)
+
+    def closeEvent(self, event):  # noqa: N802
+        if self._allow_close:
+            event.accept()
+        else:
+            self.hide()  # 关闭窗口只转后台，下载继续；状态栏仍报进度
+            event.ignore()
 
 
 class MainWindow(QMainWindow):
-    """Aviqo v4.0 液态玻璃旗舰主界面（作者：K总）。"""
+    """JOVQO VPN v4.0 玻璃旗舰主界面（作者：JOVQO）。"""
 
     def __init__(
         self,
@@ -210,6 +324,9 @@ class MainWindow(QMainWindow):
         self._signals.subscription_updated.connect(self._on_subscription_updated_ui)
         self._signals.rule_sub_updated.connect(self._on_rule_sub_updated_ui)
         self._signals.auto_switch_probe_done.connect(self._on_auto_switch_probe_done_ui)
+        self._signals.ota_check_done.connect(self._on_ota_check_done_ui)
+        self._signals.ota_apply_done.connect(self._on_ota_apply_done_ui)
+        self._signals.ota_progress.connect(self._on_ota_progress_ui)
 
         self._log_store.add_listener(lambda entry: self._signals.log_added.emit(entry))
 
@@ -252,6 +369,11 @@ class MainWindow(QMainWindow):
         self._reconnecting_state = False
         self._reconnect_generation = 0
         self._tun_active = False
+        self._tun_tracker = TunCounterTracker()
+        self._ota_busy = False
+        self._ota_dialog = None        # OTA 进度弹窗（_OtaProgressDialog）
+        self._ota_cancel_event = None  # 置位即取消下载（threading.Event）
+        self._ota_last_event = None    # 最近一帧进度事件，后台时状态栏用
 
         self._latencies: dict[str, LatencyResult] = {}
         self._visible_nodes: list[ProxyNode] = []
@@ -261,23 +383,25 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._shutdown_done = False
         self._page_fade_anim: QPropertyAnimation | None = None
+        self._conn_state = ConnectionState.DISCONNECTED
+        self._last_failure = ""
 
         if not self._get_selected_node() and self._nodes:
             self._settings.selected_node_id = self._nodes[0].id
             self._store.save_settings(self._settings)
 
-        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} · 作者：{APP_AUTHOR}")
+        self.setWindowTitle(APP_NAME)
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
-            w = min(980, max(760, avail.width() - 40))
-            h = min(640, max(540, avail.height() - 40))
+            w = min(1160, max(760, avail.width() - 40))
+            h = min(740, max(540, avail.height() - 40))
             self.resize(w, h)
-            self.setMinimumSize(min(900, w), min(600, h))
+            self.setMinimumSize(min(1000, w), min(640, h))
             self.move(max(avail.x(), min(avail.x() + (avail.width() - w) // 2, avail.x() + avail.width() - w)), max(avail.y(), min(avail.y() + (avail.height() - h) // 2, avail.y() + avail.height() - h)))
         else:
-            self.resize(980, 640)
-            self.setMinimumSize(900, 600)
+            self.resize(1160, 740)
+            self.setMinimumSize(1000, 640)
         self.setWindowIcon(create_app_icon(connected=False, ico_path=self._paths.icon_ico))
         self._centered_once = False
 
@@ -309,15 +433,17 @@ class MainWindow(QMainWindow):
             self._log_store.append(rec_ks, source="CLIENT", level="WARN")
 
         self._log_store.append(
-            f"{APP_NAME} v{APP_VERSION}（作者：{APP_AUTHOR}）已就绪 · 多协议 · 零联网上报。",
+            f"{APP_NAME} v{APP_VERSION} 已就绪。",
             source="CLIENT",
             level="INFO",
         )
         # 订阅自动更新：启动后延迟检查（距上次超过间隔立即更新），之后每分钟巡检到期
         QTimer.singleShot(3000, self._check_subscription_auto_update)
+        # OTA 静默检查：启动后查一次，有新版才弹窗，其余结果不打扰
+        QTimer.singleShot(6000, lambda: self._check_update(manual=False))
 
     # ------------------------------------------------------------------
-    # UI 构建（6 大液态玻璃导航页）
+    # UI 构建（6 大玻璃导航页）
     # ------------------------------------------------------------------
     def _init_ui(self) -> None:
         central = QWidget()
@@ -370,7 +496,7 @@ class MainWindow(QMainWindow):
         brand_box.setSpacing(2)
         title = QLabel(f"{APP_NAME}  v{APP_VERSION}")
         title.setObjectName("BrandTitle")
-        subtitle = QLabel(f"Liquid Glass · 作者：{APP_AUTHOR}")
+        subtitle = QLabel(APP_AUTHOR)
         subtitle.setObjectName("BrandSubtitle")
         brand_box.addWidget(title)
         brand_box.addWidget(subtitle)
@@ -378,24 +504,31 @@ class MainWindow(QMainWindow):
         layout.addSpacing(12)
 
         self._nav_buttons: list[QPushButton] = []
+        # 侧边栏图标：统一蓝紫线条图标（LIU 批准效果图），不再用字符/表情混排
         nav_items = [
-            ("◉  控制中心", 0),
-            ("◈  节点与订阅", 1),
-            ("❖  分流与均衡", 2),
-            ("🛡  安全与备份", 3),
-            ("▤  实时日志", 4),
-            ("⚙  偏好设置", 5),
+            ("dashboard", "  控制中心", 0),
+            ("nodes", "  节点与订阅", 1),
+            ("split", "  分流与均衡", 2),
+            ("shield", "  安全与备份", 3),
+            ("log", "  实时日志", 4),
+            ("settings", "  偏好设置", 5),
         ]
-        for label, idx in nav_items:
+        self._nav_icon_kinds = [kind for kind, _label, _idx in nav_items]
+        for kind, label, idx in nav_items:
             btn = QPushButton(label)
             btn.setObjectName("NavButton")
+            btn.setIcon(make_sidebar_icon(kind, active=(idx == 0)))
+            btn.setIconSize(QSize(26, 26))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, page_idx=idx: self._switch_page(page_idx))
             self._nav_buttons.append(btn)
             layout.addWidget(btn)
 
         layout.addSpacing(10)
-        self._lang_btn = QPushButton("🌐 中文 · EN")
+        self._lang_btn = QPushButton("  中文 · EN")
+        self._lang_btn.setObjectName("NavButton")
+        self._lang_btn.setIcon(make_sidebar_icon("globe", active=False))
+        self._lang_btn.setIconSize(QSize(26, 26))
         self._lang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._lang_btn.setToolTip("切换界面语言 / Switch language")
         self._lang_btn.clicked.connect(self._toggle_language)
@@ -410,16 +543,22 @@ class MainWindow(QMainWindow):
 
         self._sidebar_core_lbl = QLabel("双核心：检测中")
         self._sidebar_core_lbl.setObjectName("SecondaryText")
+        self._sidebar_core_lbl.setWordWrap(True)
         self._sidebar_geo_lbl = QLabel("Geo / TUN：检测中")
         self._sidebar_geo_lbl.setObjectName("MutedText")
-        privacy_lbl = QLabel("✓ 零联网上报 · 可审计")
+        self._sidebar_geo_lbl.setWordWrap(True)
+        privacy_lbl = QLabel("无遥测")
         privacy_lbl.setObjectName("MutedText")
+        privacy_lbl.setWordWrap(True)
         sc_layout.addWidget(self._sidebar_core_lbl)
         sc_layout.addWidget(self._sidebar_geo_lbl)
         sc_layout.addWidget(privacy_lbl)
         layout.addWidget(status_card)
 
-        self._theme_btn = QPushButton("切换液态玻璃配色")
+        self._theme_btn = QPushButton("  切换主题")
+        self._theme_btn.setObjectName("NavButton")
+        self._theme_btn.setIcon(make_sidebar_icon("theme", active=False))
+        self._theme_btn.setIconSize(QSize(26, 26))
         self._theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._theme_btn.clicked.connect(self._cycle_theme)
         layout.addWidget(self._theme_btn)
@@ -430,6 +569,7 @@ class MainWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        _smooth_scroll(scroll)
 
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -445,17 +585,21 @@ class MainWindow(QMainWindow):
         self._badge_dns = GlassBadge("DNS SHIELD", "neutral")
         self._badge_lan = GlassBadge("LAN", "neutral")
         self._badge_pool = GlassBadge("SINGLE", "neutral")
-        self._uptime_pill = GlassBadge("⏱ 00:00:00", "neutral")
+        self._uptime_pill = GlassBadge("00:00:00", "neutral")
 
         header_row.addWidget(header)
-        header_row.addSpacing(6)
-        for b in (self._badge_proxy, self._badge_tun, self._badge_ks, self._badge_dns, self._badge_lan, self._badge_pool):
-            header_row.addWidget(b)
         header_row.addStretch(1)
         header_row.addWidget(self._uptime_pill)
         layout.addLayout(header_row)
+        # 状态徽章单独一行：EN 长标签/大字模式下不挤压标题、不横向溢出
+        badge_row = QHBoxLayout()
+        badge_row.setSpacing(6)
+        for b in (self._badge_proxy, self._badge_tun, self._badge_ks, self._badge_dns, self._badge_lan, self._badge_pool):
+            badge_row.addWidget(b)
+        badge_row.addStretch(1)
+        layout.addLayout(badge_row)
 
-        # 1. Hero 液态玻璃主控卡
+        # 1. Hero 玻璃主控卡
         hero = LiquidGlassCard()
         hero_layout = QHBoxLayout(hero)
         hero_layout.setContentsMargins(22, 18, 22, 18)
@@ -470,8 +614,10 @@ class MainWindow(QMainWindow):
         self._hero_status_lbl.setObjectName("HeroTitle")
         self._hero_node_lbl = QLabel("未选择节点")
         self._hero_node_lbl.setObjectName("SecondaryText")
+        self._hero_node_lbl.setWordWrap(True)
         self._hero_proto_lbl = QLabel("多协议引擎：VLESS / VMess / Trojan / SS / Hy2 / TUIC")
         self._hero_proto_lbl.setObjectName("MutedText")
+        self._hero_proto_lbl.setWordWrap(True)
         info_col.addWidget(self._hero_status_lbl)
         info_col.addWidget(self._hero_node_lbl)
         info_col.addWidget(self._hero_proto_lbl)
@@ -488,7 +634,7 @@ class MainWindow(QMainWindow):
         quick_row.setSpacing(6)
         self._quick_ping_btn = QPushButton("测延迟")
         self._quick_ping_btn.clicked.connect(self._test_selected_node_latency)
-        self._hero_ip_btn = QPushButton("一键测出口 IP")
+        self._hero_ip_btn = QPushButton("检测出口 IP")
         self._hero_ip_btn.clicked.connect(self._check_exit_ip)
         quick_row.addWidget(self._quick_ping_btn)
         quick_row.addWidget(self._hero_ip_btn)
@@ -514,7 +660,7 @@ class MainWindow(QMainWindow):
         self._proxy_desc_lbl.setWordWrap(True)
         p_txt.addWidget(p_title)
         p_txt.addWidget(self._proxy_desc_lbl)
-        self._sys_proxy_switch = AppleToggleSwitch()
+        self._sys_proxy_switch = CapsuleToggleSwitch()
         self._sys_proxy_switch.toggled.connect(self._on_system_proxy_toggled)
         p_layout.addLayout(p_txt, 1)
         p_layout.addWidget(self._sys_proxy_switch)
@@ -537,7 +683,7 @@ class MainWindow(QMainWindow):
         self._tun_desc_lbl.setWordWrap(True)
         t_txt.addLayout(t_head)
         t_txt.addWidget(self._tun_desc_lbl)
-        self._tun_switch = AppleToggleSwitch()
+        self._tun_switch = CapsuleToggleSwitch()
         self._tun_switch.toggled.connect(self._on_tun_toggled)
         t_layout.addLayout(t_txt, 1)
         t_layout.addWidget(self._tun_switch)
@@ -546,11 +692,11 @@ class MainWindow(QMainWindow):
         mode_row.addWidget(tun_card, 1)
         layout.addLayout(mode_row)
 
-        # 3. 流量统计与熔断守护卡
+        # 3. 流量统计卡
         self._traffic_card = TrafficSummaryCard(on_reset=self._reset_traffic_stats)
         layout.addWidget(self._traffic_card)
 
-        # 4. 一键测出口 IP 玻璃卡
+        # 4. 检测出口 IP 玻璃卡
         ip_card = LiquidGlassCard()
         ip_layout = QHBoxLayout(ip_card)
         ip_layout.setContentsMargins(20, 14, 20, 14)
@@ -560,8 +706,9 @@ class MainWindow(QMainWindow):
         ip_text.setSpacing(3)
         ip_title = QLabel("出口 IP 与归属地")
         ip_title.setObjectName("SectionTitle")
-        self._exit_ip_lbl = QLabel("未检测 · 仅在手动点击时经代理查询，零后台静默上报")
+        self._exit_ip_lbl = QLabel("未检测 · 仅在手动点击时经代理查询，不收集使用数据")
         self._exit_ip_lbl.setObjectName("SecondaryText")
+        self._exit_ip_lbl.setWordWrap(True)
         ip_text.addWidget(ip_title)
         ip_text.addWidget(self._exit_ip_lbl)
 
@@ -569,7 +716,7 @@ class MainWindow(QMainWindow):
         self._copy_ip_btn.setEnabled(False)
         self._copy_ip_btn.clicked.connect(self._copy_exit_ip)
 
-        self._check_ip_btn = QPushButton("一键测出口 IP")
+        self._check_ip_btn = QPushButton("检测出口 IP")
         self._check_ip_btn.setObjectName("PrimaryButton")
         self._check_ip_btn.clicked.connect(self._check_exit_ip)
 
@@ -578,7 +725,7 @@ class MainWindow(QMainWindow):
         ip_layout.addWidget(self._check_ip_btn)
         layout.addWidget(ip_card)
 
-        # 5. 分流策略 + 出站调度池（单节点 / 负载均衡 / 故障转移）+ 智能守护
+        # 5. 分流策略 + 出站调度池（单节点 / 负载均衡 / 故障转移）+ 
         route_card = LiquidGlassCard()
         route_root = QVBoxLayout(route_card)
         route_root.setContentsMargins(20, 14, 20, 14)
@@ -591,6 +738,7 @@ class MainWindow(QMainWindow):
         route_title.setObjectName("SectionTitle")
         self._route_desc_lbl = QLabel("国内直连分流 · 单节点 / 负载均衡 / 故障转移")
         self._route_desc_lbl.setObjectName("SecondaryText")
+        self._route_desc_lbl.setWordWrap(True)
         route_text.addWidget(route_title)
         route_text.addWidget(self._route_desc_lbl)
 
@@ -624,7 +772,7 @@ class MainWindow(QMainWindow):
 
         pool_lbl = QLabel("出站池：")
         pool_lbl.setObjectName("SecondaryText")
-        self._dash_pool_combo = QComboBox()
+        self._dash_pool_combo = NoWheelComboBox()
         for ps in PoolStrategy:
             self._dash_pool_combo.addItem(ps.label, ps.value)
         self._dash_pool_combo.currentIndexChanged.connect(self._on_quick_pool_changed)
@@ -652,8 +800,9 @@ class MainWindow(QMainWindow):
         grid.addWidget(self._core_metric, 1, 1)
         layout.addLayout(grid)
 
-        footer = QLabel(f"{APP_NAME} v{APP_VERSION} · 作者：{APP_AUTHOR} · 开源双核心（Xray / sing-box）· 零联网上报")
+        footer = QLabel(f"{APP_NAME} v{APP_VERSION} · © 2026 {APP_AUTHOR}")
         footer.setObjectName("MutedText")
+        footer.setWordWrap(True)
         footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(footer)
 
@@ -680,14 +829,14 @@ class MainWindow(QMainWindow):
         top.addWidget(self._node_search)
         layout.addLayout(top)
 
-        toolbar = QHBoxLayout()
+        toolbar = QVBoxLayout()
         toolbar.setSpacing(7)
 
-        clip_btn = QPushButton("📋 剪贴板导入")
+        clip_btn = QPushButton("剪贴板导入")
         clip_btn.setObjectName("PrimaryButton")
         clip_btn.clicked.connect(self._import_from_clipboard)
 
-        scan_btn = QPushButton("📷 扫一扫导入 ▾")
+        scan_btn = QPushButton("扫一扫导入")
         scan_menu = QMenu(scan_btn)
         act_screen = QAction("扫描当前屏幕二维码（离线截屏）", scan_menu)
         act_screen.triggered.connect(self._scan_qr_from_screen)
@@ -713,10 +862,17 @@ class MainWindow(QMainWindow):
         add_btn = QPushButton("+ 新增节点")
         add_btn.clicked.connect(self._add_node)
 
-        for w in (clip_btn, scan_btn, sub_mgr_btn, self._sub_update_btn, self._test_all_btn, sort_btn, fastest_btn):
-            toolbar.addWidget(w)
-        toolbar.addStretch(1)
-        toolbar.addWidget(add_btn)
+        toolbar_row1 = QHBoxLayout(); toolbar_row1.setSpacing(7)
+        for w in (clip_btn, scan_btn, sub_mgr_btn, self._sub_update_btn):
+            toolbar_row1.addWidget(w)
+        toolbar_row1.addStretch(1)
+        toolbar_row2 = QHBoxLayout(); toolbar_row2.setSpacing(7)
+        for w in (self._test_all_btn, sort_btn, fastest_btn):
+            toolbar_row2.addWidget(w)
+        toolbar_row2.addStretch(1)
+        toolbar_row2.addWidget(add_btn)
+        toolbar.addLayout(toolbar_row1)
+        toolbar.addLayout(toolbar_row2)
         layout.addLayout(toolbar)
 
         self._placeholder_banner = QFrame()
@@ -736,6 +892,8 @@ class MainWindow(QMainWindow):
         self._nodes_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._nodes_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._nodes_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._nodes_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self._nodes_table.verticalScrollBar().setSingleStep(24)
         self._nodes_table.verticalHeader().setVisible(False)
         self._nodes_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self._nodes_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -797,7 +955,7 @@ class MainWindow(QMainWindow):
 
         # 2. 负载均衡与故障转移节点池配置卡
         pool_card = LiquidGlassCard()
-        pool_layout = QHBoxLayout(pool_card)
+        pool_layout = QVBoxLayout(pool_card)
         pool_layout.setContentsMargins(18, 12, 18, 12)
         pool_layout.setSpacing(10)
 
@@ -807,14 +965,15 @@ class MainWindow(QMainWindow):
         pool_title.setObjectName("SectionTitle")
         self._pool_summary_lbl = QLabel("当前池成员：0 个节点")
         self._pool_summary_lbl.setObjectName("SecondaryText")
+        self._pool_summary_lbl.setWordWrap(True)
         pool_txt.addWidget(pool_title)
         pool_txt.addWidget(self._pool_summary_lbl)
 
-        self._pool_strategy_combo = QComboBox()
+        self._pool_strategy_combo = NoWheelComboBox()
         for ps in PoolStrategy:
             self._pool_strategy_combo.addItem(ps.label, ps.value)
 
-        self._balancer_mode_combo = QComboBox()
+        self._balancer_mode_combo = NoWheelComboBox()
         for bm in BalancerMode:
             self._balancer_mode_combo.addItem(bm.label, bm.value)
 
@@ -824,32 +983,46 @@ class MainWindow(QMainWindow):
         apply_pool_btn.setObjectName("PrimaryButton")
         apply_pool_btn.clicked.connect(self._apply_pool_settings)
 
-        pool_layout.addLayout(pool_txt, 1)
-        pool_layout.addWidget(self._pool_strategy_combo)
-        pool_layout.addWidget(self._balancer_mode_combo)
-        pool_layout.addWidget(add_all_pool_btn)
-        pool_layout.addWidget(apply_pool_btn)
+        pool_layout.addLayout(pool_txt)
+        pool_controls = QHBoxLayout()
+        pool_controls.setSpacing(10)
+        pool_controls.addWidget(self._pool_strategy_combo)
+        pool_controls.addWidget(self._balancer_mode_combo)
+        pool_controls.addStretch(1)
+        pool_layout.addLayout(pool_controls)
+        pool_btns = QHBoxLayout()
+        pool_btns.setSpacing(10)
+        pool_btns.addStretch(1)
+        pool_btns.addWidget(add_all_pool_btn)
+        pool_btns.addWidget(apply_pool_btn)
+        pool_layout.addLayout(pool_btns)
         layout.addWidget(pool_card)
 
         # 3. 规则订阅卡
         rsub_card = LiquidGlassCard()
-        rsub_layout = QHBoxLayout(rsub_card)
+        rsub_layout = QVBoxLayout(rsub_card)
         rsub_layout.setContentsMargins(18, 12, 18, 12)
+        rsub_layout.setSpacing(10)
         rsub_txt = QVBoxLayout()
         rsub_txt.setSpacing(2)
         rsub_title = QLabel("外部规则订阅 (Rule-Providers)")
         rsub_title.setObjectName("SectionTitle")
         self._rule_sub_summary_lbl = QLabel("尚未添加规则订阅")
         self._rule_sub_summary_lbl.setObjectName("SecondaryText")
+        self._rule_sub_summary_lbl.setWordWrap(True)
         rsub_txt.addWidget(rsub_title)
         rsub_txt.addWidget(self._rule_sub_summary_lbl)
         self._rule_sub_update_btn = QPushButton("更新全部规则")
         self._rule_sub_update_btn.clicked.connect(self._update_all_rule_subscriptions)
         rsub_mgr_btn = QPushButton("管理规则订阅")
         rsub_mgr_btn.clicked.connect(self._open_rule_subscription_manager)
-        rsub_layout.addLayout(rsub_txt, 1)
-        rsub_layout.addWidget(self._rule_sub_update_btn)
-        rsub_layout.addWidget(rsub_mgr_btn)
+        rsub_layout.addLayout(rsub_txt)
+        rsub_btns = QHBoxLayout()
+        rsub_btns.setSpacing(10)
+        rsub_btns.addStretch(1)
+        rsub_btns.addWidget(self._rule_sub_update_btn)
+        rsub_btns.addWidget(rsub_mgr_btn)
+        rsub_layout.addLayout(rsub_btns)
         layout.addWidget(rsub_card)
 
         # 4. 自定义域名规则
@@ -897,10 +1070,11 @@ class MainWindow(QMainWindow):
         return page
 
     def _build_security_page(self) -> QWidget:
-        """Aviqo v4 专属：安全、隐私、防泄漏、局域网共享、加密与自动备份恢复中心。"""
+        """JOVQO VPN v4 专属：安全、隐私、防泄漏、局域网共享、加密与自动备份恢复中心。"""
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        _smooth_scroll(scroll)
 
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -931,7 +1105,7 @@ class MainWindow(QMainWindow):
         self._ks_desc_lbl.setWordWrap(True)
         ks_txt.addLayout(ks_head)
         ks_txt.addWidget(self._ks_desc_lbl)
-        self._ks_switch = AppleToggleSwitch()
+        self._ks_switch = CapsuleToggleSwitch()
         self._ks_switch.toggled.connect(self._on_kill_switch_toggled)
         ks_layout.addLayout(ks_txt, 1)
         ks_layout.addWidget(self._ks_switch)
@@ -994,7 +1168,7 @@ class MainWindow(QMainWindow):
         self._lan_addr_lbl.setObjectName("SecondaryText")
         lan_txt.addWidget(lan_title)
         lan_txt.addWidget(self._lan_addr_lbl)
-        self._lan_switch = AppleToggleSwitch()
+        self._lan_switch = CapsuleToggleSwitch()
         self._lan_switch.toggled.connect(self._on_lan_share_toggled)
         lan_head.addLayout(lan_txt, 1)
         lan_head.addWidget(self._lan_switch)
@@ -1030,7 +1204,7 @@ class MainWindow(QMainWindow):
         enc_root.addLayout(enc_head)
 
         enc_row = QHBoxLayout()
-        self._enc_mode_combo = QComboBox()
+        self._enc_mode_combo = NoWheelComboBox()
         self._enc_mode_combo.addItem("关闭加密（明文 JSON，便于直接文本审计）", "plain")
         if is_dpapi_supported():
             self._enc_mode_combo.addItem("Windows DPAPI 加密（绑定本机当前用户账户，免输主密码）", "dpapi")
@@ -1059,9 +1233,12 @@ class MainWindow(QMainWindow):
         bak_now_btn.clicked.connect(self._create_manual_backup)
         bak_head.addWidget(bak_title)
         bak_head.addStretch(1)
-        bak_head.addWidget(self._auto_backup_chk)
-        bak_head.addWidget(bak_now_btn)
         bak_root.addLayout(bak_head)
+        bak_opts = QHBoxLayout()
+        bak_opts.addWidget(self._auto_backup_chk)
+        bak_opts.addStretch(1)
+        bak_opts.addWidget(bak_now_btn)
+        bak_root.addLayout(bak_opts)
 
         self._backup_table = QTableWidget(0, 5)
         self._backup_table.setMaximumHeight(180)
@@ -1133,11 +1310,14 @@ class MainWindow(QMainWindow):
         bar.addStretch(1)
         self._autoscroll_chk = QCheckBox("自动滚动")
         self._autoscroll_chk.setChecked(True)
+        diag_btn = QPushButton("一键诊断（打码复制）")
+        diag_btn.clicked.connect(self._copy_diagnostics)
         export_btn = QPushButton("导出日志")
         export_btn.clicked.connect(self._export_logs)
         clear_btn = QPushButton("清空")
         clear_btn.clicked.connect(self._clear_logs)
         bar.addWidget(self._autoscroll_chk)
+        bar.addWidget(diag_btn)
         bar.addWidget(export_btn)
         bar.addWidget(clear_btn)
         layout.addLayout(bar)
@@ -1155,6 +1335,7 @@ class MainWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        _smooth_scroll(scroll)
 
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -1175,8 +1356,8 @@ class MainWindow(QMainWindow):
         sys_layout.addWidget(sys_title)
 
         theme_row = QHBoxLayout()
-        theme_lbl = QLabel("液态玻璃配色方案")
-        self._theme_combo = QComboBox()
+        theme_lbl = QLabel("主题")
+        self._theme_combo = NoWheelComboBox()
         for t in ThemeName:
             self._theme_combo.addItem(t.label, t.value)
         self._theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
@@ -1184,9 +1365,19 @@ class MainWindow(QMainWindow):
         theme_row.addWidget(self._theme_combo)
         sys_layout.addLayout(theme_row)
 
+        font_row = QHBoxLayout()
+        font_lbl = QLabel("字体大小（大字模式）")
+        self._font_scale_combo = NoWheelComboBox()
+        for _lbl, _val in (("标准", 1.0), ("大字", 1.15), ("特大", 1.3)):
+            self._font_scale_combo.addItem(_lbl, _val)
+        self._font_scale_combo.currentIndexChanged.connect(self._on_font_scale_changed)
+        font_row.addWidget(font_lbl, 1)
+        font_row.addWidget(self._font_scale_combo)
+        sys_layout.addLayout(font_row)
+
         auto_row = QHBoxLayout()
         auto_lbl = QLabel("开机自动启动（静默最小化到系统托盘）")
-        self._autostart_switch = AppleToggleSwitch()
+        self._autostart_switch = CapsuleToggleSwitch()
         self._autostart_switch.toggled.connect(self._on_autostart_toggled)
         auto_row.addWidget(auto_lbl, 1)
         auto_row.addWidget(self._autostart_switch)
@@ -1210,7 +1401,7 @@ class MainWindow(QMainWindow):
 
         hk_row = QHBoxLayout()
         hk_lbl = QLabel("全局快捷键（一键开关系统代理，原生 RegisterHotKey）")
-        self._hotkey_combo = QComboBox()
+        self._hotkey_combo = NoWheelComboBox()
         for combo in PRESET_HOTKEYS:
             self._hotkey_combo.addItem(combo if combo else "禁用全局快捷键", combo)
         hk_row.addWidget(hk_lbl, 1)
@@ -1224,47 +1415,47 @@ class MainWindow(QMainWindow):
         pro_form.setContentsMargins(20, 16, 20, 16)
         pro_form.setSpacing(10)
 
-        self._tun_engine_combo = QComboBox()
+        self._tun_engine_combo = NoWheelComboBox()
         for eng in TunEngine:
             self._tun_engine_combo.addItem(eng.label, eng.value)
         self._tun_iface_edit = QLineEdit()
-        self._tun_mtu_spin = QSpinBox()
+        self._tun_mtu_spin = NoWheelSpinBox()
         self._tun_mtu_spin.setRange(1280, 9000)
 
         self._autoswitch_chk = QCheckBox("开启节点高延迟自动切换")
-        self._autoswitch_threshold_spin = QSpinBox()
+        self._autoswitch_threshold_spin = NoWheelSpinBox()
         self._autoswitch_threshold_spin.setRange(50, 3000)
         self._autoswitch_threshold_spin.setSuffix(" ms")
-        self._autoswitch_interval_spin = QSpinBox()
+        self._autoswitch_interval_spin = NoWheelSpinBox()
         self._autoswitch_interval_spin.setRange(15, 3600)
         self._autoswitch_interval_spin.setSuffix(" 秒")
-        self._autoswitch_streak_spin = QSpinBox()
+        self._autoswitch_streak_spin = NoWheelSpinBox()
         self._autoswitch_streak_spin.setRange(1, 5)
         self._autoswitch_streak_spin.setSuffix(" 次连续超标")
 
         self._reconnect_chk = QCheckBox("开启断线指数退避自动重连")
-        self._reconnect_retries_spin = QSpinBox()
+        self._reconnect_retries_spin = NoWheelSpinBox()
         self._reconnect_retries_spin.setRange(1, 10)
         self._reconnect_retries_spin.setSuffix(" 次")
 
         self._sub_auto_chk = QCheckBox("开启订阅自动更新（后台定时拉取全部订阅）")
-        self._sub_auto_interval_combo = QComboBox()
+        self._sub_auto_interval_combo = NoWheelComboBox()
         for _hrs in (6, 12, 24):
             self._sub_auto_interval_combo.addItem(f"每 {_hrs} 小时", _hrs)
         self._sub_auto_last_lbl = QLabel("从未")
         self._sub_auto_last_lbl.setObjectName("SecondaryText")
 
-        self._quota_gb_spin = QDoubleSpinBox()
+        self._quota_gb_spin = NoWheelDoubleSpinBox()
         self._quota_gb_spin.setRange(0.0, 100000.0)
         self._quota_gb_spin.setDecimals(1)
         self._quota_gb_spin.setSingleStep(10.0)
         self._quota_gb_spin.setSuffix(" GB（0=关闭）")
 
-        self._quota_warn_spin = QSpinBox()
+        self._quota_warn_spin = NoWheelSpinBox()
         self._quota_warn_spin.setRange(50, 99)
         self._quota_warn_spin.setSuffix(" % 预警")
 
-        self._breaker_action_combo = QComboBox()
+        self._breaker_action_combo = NoWheelComboBox()
         for act in BreakerAction:
             self._breaker_action_combo.addItem(act.label, act.value)
 
@@ -1280,9 +1471,9 @@ class MainWindow(QMainWindow):
         pro_form.addRow("订阅自动更新", self._sub_auto_chk)
         pro_form.addRow("自动更新间隔", self._sub_auto_interval_combo)
         pro_form.addRow("上次自动更新", self._sub_auto_last_lbl)
-        pro_form.addRow("流量熔断限额", self._quota_gb_spin)
+        pro_form.addRow("流量限额", self._quota_gb_spin)
         pro_form.addRow("提前预警", self._quota_warn_spin)
-        pro_form.addRow("熔断动作", self._breaker_action_combo)
+        pro_form.addRow("达到限额时", self._breaker_action_combo)
         layout.addWidget(pro_card)
 
         # 3. 端口与双核心路径
@@ -1291,18 +1482,18 @@ class MainWindow(QMainWindow):
         form.setContentsMargins(20, 16, 20, 16)
         form.setSpacing(10)
 
-        self._http_port_spin = QSpinBox()
+        self._http_port_spin = NoWheelSpinBox()
         self._http_port_spin.setRange(1024, 65535)
-        self._socks_port_spin = QSpinBox()
+        self._socks_port_spin = NoWheelSpinBox()
         self._socks_port_spin.setRange(1024, 65535)
-        self._api_port_spin = QSpinBox()
+        self._api_port_spin = NoWheelSpinBox()
         self._api_port_spin.setRange(1024, 65535)
 
         xray_row = QHBoxLayout()
         self._xray_path_edit = QLineEdit()
-        self._xray_path_edit.setPlaceholderText("留空默认 ./bin/xray.exe")
+        self._xray_path_edit.setPlaceholderText("留空默认 ./bin/jovqo-vpn-core.exe")
         b1 = QPushButton("浏览...")
-        b1.clicked.connect(lambda: self._browse_core_binary(self._xray_path_edit, "选择 xray.exe"))
+        b1.clicked.connect(lambda: self._browse_core_binary(self._xray_path_edit, "选择 jovqo-vpn-core.exe"))
         xray_row.addWidget(self._xray_path_edit, 1)
         xray_row.addWidget(b1)
 
@@ -1314,9 +1505,9 @@ class MainWindow(QMainWindow):
         sb_row.addWidget(self._singbox_path_edit, 1)
         sb_row.addWidget(b2)
 
-        self._log_level_combo = QComboBox()
+        self._log_level_combo = NoWheelComboBox()
         self._log_level_combo.addItems(["warning", "info", "error", "debug", "none"])
-        self._latency_mode_combo = QComboBox()
+        self._latency_mode_combo = NoWheelComboBox()
         self._latency_mode_combo.addItem("TCP 握手测速（默认）", LatencyMode.TCP_PING.value)
         self._latency_mode_combo.addItem("代理 HTTP 204 测速", LatencyMode.PROXY_HTTP.value)
         self._latency_url_edit = QLineEdit()
@@ -1324,7 +1515,7 @@ class MainWindow(QMainWindow):
 
         ip_row = QHBoxLayout()
         self._exit_ip_url_edit = QLineEdit()
-        self._exit_ip_preset_combo = QComboBox()
+        self._exit_ip_preset_combo = NoWheelComboBox()
         self._exit_ip_preset_combo.addItem("选择预设...", "")
         for label, url in PRESET_EXIT_IP_URLS:
             self._exit_ip_preset_combo.addItem(label, url)
@@ -1349,6 +1540,36 @@ class MainWindow(QMainWindow):
         form.addRow("关闭窗口行为", self._tray_minimize_chk)
         layout.addWidget(net_card)
 
+        # 3.5 可选组件（按需下载，默认轻）
+        comp_card = LiquidGlassCard()
+        comp_layout = QVBoxLayout(comp_card)
+        comp_layout.setContentsMargins(20, 16, 20, 16)
+        comp_layout.setSpacing(12)
+        comp_title = QLabel("可选组件（按需下载）")
+        comp_title.setObjectName("SectionTitle")
+        comp_layout.addWidget(comp_title)
+        comp_hint = QLabel("默认只带 Xray 主力核心与中国分流小包。sing-box 与全球规则包需要时一键下载，下载后自动校验 SHA-256。")
+        comp_hint.setObjectName("SecondaryText")
+        comp_hint.setWordWrap(True)
+        comp_layout.addWidget(comp_hint)
+
+        sb_comp_row = QHBoxLayout()
+        self._singbox_status_lbl = QLabel("sing-box 核心（Hysteria2 / TUIC）：检测中")
+        self._singbox_dl_btn = QPushButton("下载 sing-box")
+        self._singbox_dl_btn.clicked.connect(lambda: self._download_component("singbox"))
+        sb_comp_row.addWidget(self._singbox_status_lbl, 1)
+        sb_comp_row.addWidget(self._singbox_dl_btn)
+        comp_layout.addLayout(sb_comp_row)
+
+        geo_comp_row = QHBoxLayout()
+        self._geo_status_lbl = QLabel("Geo 规则包：检测中")
+        self._geo_dl_btn = QPushButton("下载全球规则包")
+        self._geo_dl_btn.clicked.connect(lambda: self._download_component("geo"))
+        geo_comp_row.addWidget(self._geo_status_lbl, 1)
+        geo_comp_row.addWidget(self._geo_dl_btn)
+        comp_layout.addLayout(geo_comp_row)
+        layout.addWidget(comp_card)
+
         save_row = QHBoxLayout()
         save_row.addStretch(1)
         reset_btn = QPushButton("恢复默认设置")
@@ -1366,20 +1587,35 @@ class MainWindow(QMainWindow):
         ac = QVBoxLayout(about_card)
         ac.setContentsMargins(18, 14, 18, 14)
         ac.setSpacing(4)
-        ac_title = QLabel(f"关于 {APP_NAME} v{APP_VERSION} · 作者：{APP_AUTHOR}")
+        ac_title = QLabel(f"关于 {APP_NAME}")
         ac_title.setObjectName("SectionTitle")
         ac_body = QLabel(
-            "K总 · Aviqo 作者。致敬马斯克——代码开放，连接自由。我们的征途是星辰大海。\n"
-            "K · Author of Aviqo. In tribute to Elon Musk — open code, free connection. Our journey is to the stars and the sea.\n"
-            "• 零联网上报：无遥测、无崩溃上传、无静默后台检查更新。\n"
-            "• 多协议零自创加密：完整委托开源 Xray-core（VLESS/VMess/Trojan/SS）与开源 sing-box（Hysteria2/TUIC）。\n"
-            "• 全方位隐私防护：Kill Switch 防断线泄漏 + DNS DoH 防泄漏检测 + DPAPI / AES-256-GCM 加密存储 + 自动备份恢复。\n"
-            "• 跨平台移植指南：随附 docs/PORTING_MACOS_ANDROID.md（macOS SwiftUI 与 Android Jetpack Compose 完整架构方案）。"
+            f"版本 {APP_VERSION}\n"
+            "© 2026 JOVQO\n"
+            "• 无遥测：不收集使用数据，不上传崩溃报告。\n"
+            "• 开源内核：Xray-core 与 sing-box，遵循各自开源许可证。\n"
+            "• 隐私保护：断线保护（Kill Switch）、DNS 防泄漏、配置加密存储。"
         )
         ac_body.setObjectName("SecondaryText")
         ac_body.setWordWrap(True)
         ac.addWidget(ac_title)
         ac.addWidget(ac_body)
+        ac_notice = QLabel(
+            "⚠ 温馨提示：JOVQO VPN 是一款纯净的网络工具，不附带任何服务器资源。"
+            "请根据您的需要自行配置代理服务，并请遵守当地法律法规。"
+        )
+        ac_notice.setObjectName("SecondaryText")
+        ac_notice.setWordWrap(True)
+        ac.addWidget(ac_notice)
+        ota_row = QHBoxLayout()
+        self._ota_status_lbl = QLabel("软件更新：点击检查更新")
+        self._ota_status_lbl.setObjectName("SecondaryText")
+        self._ota_status_lbl.setWordWrap(True)
+        self._ota_check_btn = QPushButton("检查更新")
+        self._ota_check_btn.clicked.connect(lambda: self._check_update(manual=True))
+        ota_row.addWidget(self._ota_status_lbl, 1)
+        ota_row.addWidget(self._ota_check_btn)
+        ac.addLayout(ota_row)
         layout.addWidget(about_card)
 
         layout.addStretch(1)
@@ -1391,7 +1627,7 @@ class MainWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         tray = QSystemTrayIcon(create_app_icon(connected=False, ico_path=self._paths.icon_ico), self)
-        tray.setToolTip(f"{APP_NAME} v{APP_VERSION} · 作者：{APP_AUTHOR}")
+        tray.setToolTip(APP_NAME)
 
         menu = QMenu(self)
         menu.setStyleSheet(
@@ -1409,10 +1645,23 @@ class MainWindow(QMainWindow):
         self._tray_connect_action.triggered.connect(self._toggle_connection)
         self._tray_proxy_action = QAction("开启系统代理", self)
         self._tray_proxy_action.triggered.connect(self._toggle_proxy_from_tray)
-        ip_act = QAction("一键测出口 IP", self)
+        ip_act = QAction("检测出口 IP", self)
         ip_act.triggered.connect(self._check_exit_ip)
         clip_act = QAction("从剪贴板导入节点", self)
         clip_act.triggered.connect(self._import_from_clipboard)
+        self._tray_node_menu = QMenu("切换节点", self)
+        self._tray_node_menu.aboutToShow.connect(self._rebuild_tray_node_menu)
+        self._tray_route_menu = QMenu("路由模式", self)
+        self._tray_route_actions: dict[RoutingMode, QAction] = {}
+        for _mode, _lbl in ((RoutingMode.BYPASS_CN, "国内直连"), (RoutingMode.GLOBAL, "全局代理"), (RoutingMode.DIRECT, "全部直连")):
+            _act = QAction(_lbl, self)
+            _act.setCheckable(True)
+            _act.triggered.connect(lambda _c=False, m=_mode: self._set_routing_mode(m))
+            self._tray_route_actions[_mode] = _act
+            self._tray_route_menu.addAction(_act)
+        self._tray_route_menu.aboutToShow.connect(self._sync_tray_route_menu)
+        diag_act = QAction("一键诊断（打码复制）", self)
+        diag_act.triggered.connect(self._copy_diagnostics)
         quit_act = QAction("退出并关闭系统代理与 Kill Switch", self)
         quit_act.triggered.connect(self.request_safe_quit)
 
@@ -1420,7 +1669,10 @@ class MainWindow(QMainWindow):
             menu.addAction(a)
         menu.addSeparator()
         menu.addAction(self._tray_connect_action)
+        menu.addMenu(self._tray_node_menu)
+        menu.addMenu(self._tray_route_menu)
         menu.addAction(self._tray_proxy_action)
+        menu.addAction(diag_act)
         menu.addAction(ip_act)
         menu.addAction(clip_act)
         menu.addSeparator()
@@ -1432,23 +1684,124 @@ class MainWindow(QMainWindow):
         self._tray = tray
 
     # ------------------------------------------------------------------
+    # 连接状态机 / 失败清理 / 托盘 / 诊断 / 大字
+    # ------------------------------------------------------------------
+    def _set_conn_state(self, state: ConnectionState, failure: str = "") -> None:
+        self._conn_state = state
+        if failure:
+            self._last_failure = failure
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.setToolTip(f"{APP_NAME} · {state.label}")
+
+    def _cleanup_failed_connection(self, raw_reason: str) -> tuple[str, str, str]:
+        """失败自动清理：停核心/TUN、系统代理指回原状不留死端口、KS 状态明说。"""
+        code, title, advice = humanize_failure(raw_reason)
+        try:
+            self._tun_runner.stop()
+        except Exception:
+            pass
+        self._tun_active = False
+        try:
+            self._runner.stop()
+        except Exception:
+            pass
+        if self._proxy_manager.is_enabled_by_app:
+            self._log_store.append(self._proxy_manager.disable(), source="CLIENT", level="WARN")
+        ks_note = "Kill Switch 仍激活（防泄漏锁定中）" if self._kill_switch.is_armed else "Kill Switch 未激活"
+        self._set_conn_state(ConnectionState.FAILED, f"{code} {title}")
+        self._log_store.append(
+            f"连接失败[{code}] {title}。{advice}（{ks_note}；系统代理已恢复原状）",
+            source="CLIENT", level="ERROR",
+        )
+        self._refresh_dashboard()
+        self._refresh_security_page()
+        return code, title, advice
+
+    def _wait_core_ready(self, timeout_sec: float = 5.0) -> bool:
+        """核心起来才算已连接：进程存活 + 本地代理端口可连，上限 5 秒不无限转圈。"""
+        return wait_local_port(int(self._settings.http_port), timeout_sec,
+                               is_alive=lambda: self._runner.is_running)
+
+    def _rebuild_tray_node_menu(self) -> None:
+        menu = self._tray_node_menu
+        menu.clear()
+        nodes = [n for n in self._nodes if not n.is_placeholder()]
+        if not nodes:
+            act = QAction("暂无节点", self); act.setEnabled(False); menu.addAction(act); return
+        for node in nodes[:30]:
+            act = QAction(node.name, self)
+            act.setCheckable(True)
+            act.setChecked(node.id == self._settings.selected_node_id)
+            act.triggered.connect(lambda _c=False, n=node: self._select_node(n))
+            menu.addAction(act)
+
+    def _sync_tray_route_menu(self) -> None:
+        cur = self._settings.get_routing_mode()
+        for mode, act in self._tray_route_actions.items():
+            act.setChecked(mode == cur)
+
+    def _copy_diagnostics(self) -> None:
+        node = self._get_selected_node()
+        info = {
+            "版本": f"{APP_NAME} v{APP_VERSION}",
+            "系统": f"{sys.platform}",
+            "连接状态": self._conn_state.label,
+            "最近失败": self._last_failure or "无",
+            "核心运行": "是" if self._runner.is_running else "否",
+            "核心": self._runner.active_core_name if self._runner.is_running else "-",
+            "系统代理(本应用)": "开" if self._proxy_manager.is_enabled_by_app else "关",
+            "TUN": "运行中" if self._tun_active else ("已启用待连接" if self._settings.tun_enabled else "关"),
+            "Kill Switch": "已激活" if self._kill_switch.is_armed else ("待连接激活" if self._settings.kill_switch_enabled else "关"),
+            "路由模式": self._settings.get_routing_mode().label,
+            "DNS防泄漏": "开" if self._settings.dns_anti_leak else "关",
+            "当前节点": node.name if node else "无",
+            "节点协议": node.get_protocol().label if node else "-",
+            "本地端口": f"HTTP {self._settings.http_port} / SOCKS {self._settings.socks_port}",
+        }
+        text = build_diagnostic_text(info, [e.format_line() for e in self._log_store.get_all()])
+        QApplication.clipboard().setText(text)
+        self._log_store.append("一键诊断已复制到剪贴板（已打码，可直接粘贴发送）", source="CLIENT", level="INFO")
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.showMessage(APP_NAME, "诊断已复制（已打码）", QSystemTrayIcon.MessageIcon.Information, 2500)
+
+    def _on_font_scale_changed(self, index: int) -> None:
+        val = self._font_scale_combo.itemData(index)
+        if val is None:
+            return
+        self._settings.font_scale = float(val)
+        self._store.save_settings(self._settings)
+        self._apply_theme(self._settings.get_theme())
+
+    # ------------------------------------------------------------------
     # 主题切换与页面平滑淡入
     # ------------------------------------------------------------------
     def _switch_page(self, index: int, animate: bool = True) -> None:
+        _same_page = self._pages.currentIndex() == index
         self._pages.setCurrentIndex(index)
         for i, btn in enumerate(self._nav_buttons):
             btn.setProperty("active", i == index)
+            # 选中态图标全亮，未选中只降亮度（与批准效果图一致）
+            kinds = getattr(self, "_nav_icon_kinds", [])
+            if i < len(kinds):
+                btn.setIcon(make_sidebar_icon(kinds[i], active=(i == index)))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
-        if animate:
+        if animate and not _same_page and not _reduced_motion():
             current = self._pages.currentWidget()
             if current is not None:
+                # 先停掉上一段淡入，避免快速切页叠加特效造成卡顿/残影
+                _old = getattr(self, "_page_fade_anim", None)
+                if _old is not None:
+                    _old.stop()
                 effect = QGraphicsOpacityEffect(current)
                 current.setGraphicsEffect(effect)
                 anim = QPropertyAnimation(effect, b"opacity", self)
-                anim.setDuration(190)
-                anim.setStartValue(0.35)
+                anim.setDuration(180)
+                # 从 0.72 起淡入：有过渡感但小字全程可读，不再被洗白
+                anim.setStartValue(0.72)
                 anim.setEndValue(1.0)
                 anim.setEasingCurve(QEasingCurve.Type.OutCubic)
                 anim.finished.connect(lambda w=current: w.setGraphicsEffect(None))
@@ -1464,20 +1817,21 @@ class MainWindow(QMainWindow):
             self._refresh_security_page()
         elif index == 5:
             self._refresh_shortcut_status()
+            self._refresh_component_status()
 
         # 切页刷新会动态 setText 中文，EN 模式下立即重译，避免残留闪烁
         if getattr(self, "_lang", "zh") == "en":
             _i18n_retranslate(self, "en")
             if hasattr(self, "_lang_btn"):
-                self._lang_btn.setText("🌐 EN · 中文")
+                self._lang_btn.setText("  EN · 中文")
 
     def _apply_theme(self, theme: ThemeName) -> None:
         self._settings.theme = theme.value
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(build_stylesheet(theme))
+            app.setStyleSheet(build_stylesheet(theme, getattr(self._settings, 'font_scale', 1.0)))
         apply_windows_liquid_glass(int(self.winId()), dark=is_dark_theme(theme))
-        self._theme_btn.setText(f"配色：{theme.name.title()}")
+        self._theme_btn.setText(f"  配色：{theme.name.title()}")
 
     def _toggle_language(self) -> None:
         """中/EN 界面语言切换（默认中文，选择持久化到本地配置）。"""
@@ -1493,13 +1847,9 @@ class MainWindow(QMainWindow):
             menu = tray.contextMenu()
             if menu is not None:
                 _i18n_retranslate(menu, self._lang)
-            tray.setToolTip(
-                f"{APP_NAME} v{APP_VERSION} · Author: {APP_AUTHOR}"
-                if self._lang == "en"
-                else f"{APP_NAME} v{APP_VERSION} · 作者：{APP_AUTHOR}"
-            )
+            tray.setToolTip(APP_NAME)
         if hasattr(self, "_lang_btn"):
-            self._lang_btn.setText("🌐 EN · 中文" if self._lang == "en" else "🌐 中文 · EN")
+            self._lang_btn.setText("  EN · 中文" if self._lang == "en" else "  中文 · EN")
         if hasattr(self, "_log_view"):
             self._rebuild_log_view()
 
@@ -1508,7 +1858,7 @@ class MainWindow(QMainWindow):
         if self._lang == "en":
             _i18n_retranslate(self, "en")
             if hasattr(self, "_lang_btn"):
-                self._lang_btn.setText("🌐 EN · 中文")
+                self._lang_btn.setText("  EN · 中文")
 
     def eventFilter(self, watched, event):  # noqa: N802
         # 对话框/菜单每次显示时按当前语言翻译（覆盖节点编辑、订阅管理、托盘菜单等）
@@ -1567,7 +1917,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_lang", "zh") == "en":
             _i18n_retranslate(self, "en")
             if hasattr(self, "_lang_btn"):
-                self._lang_btn.setText("🌐 EN · 中文")
+                self._lang_btn.setText("  EN · 中文")
 
     def _refresh_dashboard(self) -> None:
         running = self._runner.is_running
@@ -1672,11 +2022,11 @@ class MainWindow(QMainWindow):
         if running and pid:
             dur = _format_duration(int(time.monotonic() - self._connected_at)) if self._connected_at else "00:00:00"
             self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", f"已运行 {dur}")
-            self._uptime_pill.setText(f"⏱ {dur}")
+            self._uptime_pill.setText(dur)
             self._uptime_pill.set_tone("success")
         else:
             self._core_metric.set_value("未运行", "等待连接")
-            self._uptime_pill.setText("⏱ 00:00:00")
+            self._uptime_pill.setText("00:00:00")
             self._uptime_pill.set_tone("neutral")
 
         up_t, down_t = self._stats_collector.get_persisted_totals()
@@ -1757,20 +2107,71 @@ class MainWindow(QMainWindow):
             if selected:
                 self._nodes_table.selectRow(row)
 
+    def _refresh_component_status(self) -> None:
+        try:
+            st = component_status(self._paths.app_dir / "bin")
+        except Exception:
+            return
+        if hasattr(self, "_singbox_status_lbl"):
+            self._singbox_status_lbl.setText(
+                "sing-box 核心（Hysteria2 / TUIC）：已安装" if st.singbox_installed
+                else "sing-box 核心（Hysteria2 / TUIC）：未安装（可选）"
+            )
+            self._singbox_dl_btn.setText("重新下载 sing-box" if st.singbox_installed else "下载 sing-box")
+        if hasattr(self, "_geo_status_lbl"):
+            pack = {"slim": "中国分流小包（默认）", "full": "全球规则包", "missing": "缺失"}.get(st.geo_pack, st.geo_pack)
+            self._geo_status_lbl.setText(f"Geo 规则包：{pack}")
+
+    def _download_component(self, kind: str) -> None:
+        btn = self._singbox_dl_btn if kind == "singbox" else self._geo_dl_btn
+        btn.setEnabled(False)
+        btn.setText("下载中...")
+        bin_dir = self._paths.app_dir / "bin"
+
+        def work() -> None:
+            try:
+                if kind == "singbox":
+                    download_singbox(bin_dir)
+                    msg = "sing-box 已下载并通过 SHA-256 校验。"
+                else:
+                    download_geo_full(bin_dir)
+                    msg = "全球规则包已下载并通过 SHA-256 校验，重新连接后生效。"
+                err = ""
+            except ComponentError as exc:
+                msg, err = "", str(exc)
+            except Exception as exc:  # noqa: BLE001
+                msg, err = "", str(exc)
+            QTimer.singleShot(0, lambda: self._on_component_downloaded(kind, msg, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_component_downloaded(self, kind: str, msg: str, err: str) -> None:
+        self._refresh_component_status()
+        self._refresh_asset_status()
+        if getattr(self, "_lang", "zh") == "en":
+            _i18n_retranslate(self, "en")
+        if err:
+            QMessageBox.warning(self, "下载失败", f"可选组件下载失败，可重试。\n{err}")
+        else:
+            QMessageBox.information(self, "下载完成", msg)
+
     def _refresh_asset_status(self) -> None:
         s = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
-        self._sidebar_core_lbl.setText(
-            f"Xray:{'✓' if s.xray_exists else '✗'}  sing-box:{'✓' if s.singbox_exists else '—'}"
-        )
+        if s.xray_exists and s.singbox_exists:
+            self._sidebar_core_lbl.setText("主力核心就绪")
+        elif s.xray_exists:
+            self._sidebar_core_lbl.setText("主力核心就绪")
+        else:
+            self._sidebar_core_lbl.setText("主力核心缺失")
         self._sidebar_geo_lbl.setText(
-            f"{'Geo完整' if s.geo_ready else '缺Geo'} · {'Wintun✓' if s.wintun_exists else '无Wintun'}"
+            f"{'Geo 小包' if s.geo_ready else 'Geo 缺失'} · {'Wintun 就绪' if s.wintun_exists else '无 Wintun'}"
         )
         self._asset_status_lbl.setText(
             f"资源目录：{s.asset_dir}\n"
-            f"• Xray ({s.xray_path.name})：{'✓' if s.xray_exists else '✗'}   "
-            f"• sing-box ({s.singbox_path.name}，Hy2/TUIC)：{'✓' if s.singbox_exists else '未放置(可选)'}\n"
-            f"• geoip.dat：{'✓' if s.geoip_exists else '✗'}   • geosite.dat：{'✓' if s.geosite_exists else '✗'}   "
-            f"• wintun.dll：{'✓' if s.wintun_exists else '未放置'}   • 管理员：{'✓' if is_windows_admin() else '普通用户'}"
+            f"• Xray ({s.xray_path.name})：{'就绪' if s.xray_exists else '缺失'}   "
+            f"• sing-box ({s.singbox_path.name}，Hy2/TUIC)：{'就绪' if s.singbox_exists else '未放置(可选)'}\n"
+            f"• geoip.dat：{'就绪' if s.geoip_exists else '缺失'}   • geosite.dat：{'就绪' if s.geosite_exists else '缺失'}   "
+            f"• wintun.dll：{'就绪' if s.wintun_exists else '未放置'}   • 管理员：{'是' if is_windows_admin() else '普通用户'}"
         )
 
     def _refresh_pool_summary(self) -> None:
@@ -1807,7 +2208,7 @@ class MainWindow(QMainWindow):
         enable_native_tun = self._settings.tun_enabled and self._settings.get_tun_engine() == TunEngine.XRAY_TUN
         pool_nodes = self._get_pool_nodes()
 
-        if node.required_core() == "sing-box":
+        if node.required_core() == "sing-box" or enable_native_tun:
             cfg, warnings = generate_singbox_config(
                 node=node,
                 settings=self._settings,
@@ -1822,6 +2223,7 @@ class MainWindow(QMainWindow):
                 settings=self._settings,
                 has_geoip=assets.geoip_exists,
                 has_geosite=assets.geosite_exists,
+                geosite_categories=component_status(assets.asset_dir).geosite_categories,
                 rule_sets=rule_sets,
                 enable_native_tun=enable_native_tun,
                 pool_nodes=pool_nodes,
@@ -1829,7 +2231,8 @@ class MainWindow(QMainWindow):
             self._audit_title_lbl.setText("运行时 Xray-core 配置 JSON（实时可审计预览）")
 
         prefix = "// 注意：\n" + "\n".join(f"// - {w}" for w in warnings) + "\n\n" if warnings else ""
-        self._audit_json_view.setPlainText(prefix + json.dumps(cfg, ensure_ascii=False, indent=2))
+        # 审计预览也打码：结构可审计，密钥/服务器永不出现在截图里
+        self._audit_json_view.setPlainText(prefix + json.dumps(redact_obj(cfg), ensure_ascii=False, indent=2))
 
     def _refresh_security_page(self) -> None:
         self._ks_switch.set_checked_silently(self._settings.kill_switch_enabled)
@@ -1893,6 +2296,12 @@ class MainWindow(QMainWindow):
             self._theme_combo.blockSignals(True)
             self._theme_combo.setCurrentIndex(idx_t)
             self._theme_combo.blockSignals(False)
+        if hasattr(self, "_font_scale_combo"):
+            idx_f = self._font_scale_combo.findData(getattr(self._settings, "font_scale", 1.0))
+            if idx_f >= 0:
+                self._font_scale_combo.blockSignals(True)
+                self._font_scale_combo.setCurrentIndex(idx_f)
+                self._font_scale_combo.blockSignals(False)
 
         self._autostart_switch.set_checked_silently(self._autostart.is_enabled())
         idx_hk = self._hotkey_combo.findData(self._settings.global_hotkey)
@@ -1940,15 +2349,16 @@ class MainWindow(QMainWindow):
         self._latency_url_edit.setText(self._settings.latency_test_url)
         self._auto_sort_chk.setChecked(self._settings.auto_sort_after_ping)
         self._exit_ip_url_edit.setText(self._settings.exit_ip_url)
+        self._exit_ip_url_edit.setCursorPosition(0)
         self._auto_proxy_chk.setChecked(self._settings.auto_enable_system_proxy)
         self._tray_minimize_chk.setChecked(self._settings.minimize_to_tray)
 
     def _refresh_shortcut_status(self) -> None:
         desk_ok = self._shortcuts.desktop_exists()
-        self._desktop_sc_lbl.setText(f"桌面快捷方式：{'✓ 已创建' if desk_ok else '未创建'}")
+        self._desktop_sc_lbl.setText(f"桌面快捷方式：{'已创建' if desk_ok else '未创建'}")
         self._desktop_sc_btn.setText("移除桌面快捷方式" if desk_ok else "创建桌面快捷方式")
         menu_ok = self._shortcuts.start_menu_exists()
-        self._startmenu_sc_lbl.setText(f"开始菜单快捷方式：{'✓ 已创建' if menu_ok else '未创建'}")
+        self._startmenu_sc_lbl.setText(f"开始菜单快捷方式：{'已创建' if menu_ok else '未创建'}")
         self._startmenu_sc_btn.setText("移除开始菜单快捷方式" if menu_ok else "创建开始菜单快捷方式")
 
     # ------------------------------------------------------------------
@@ -1961,29 +2371,47 @@ class MainWindow(QMainWindow):
         if elapsed >= 15 and self._reconnect.attempts > 0:
             self._reconnect.mark_connection_healthy()
         dur = _format_duration(elapsed)
-        self._uptime_pill.setText(f"⏱ {dur}")
+        self._uptime_pill.setText(dur)
         pid = self._runner.pid
         if pid:
             self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", f"已运行 {dur}")
 
     def _poll_traffic_async(self) -> None:
-        if not self._runner.is_running or self._traffic_polling or self._runner.active_core_name != "xray":
+        if not self._runner.is_running or self._traffic_polling:
             return
-        assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
-        if not assets.xray_exists:
-            return
-        self._traffic_polling = True
-        api_port = int(self._settings.api_port)
+        if self._runner.active_core_name == "xray":
+            assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
+            if not assets.xray_exists:
+                return
+            self._traffic_polling = True
+            api_port = int(self._settings.api_port)
 
-        def worker() -> None:
-            try:
-                snap = self._stats_collector.poll_xray(assets.xray_path, api_port)
-                if snap is not None:
-                    self._signals.traffic_updated.emit(snap)
-            finally:
-                self._traffic_polling = False
+            def worker() -> None:
+                try:
+                    snap = self._stats_collector.poll_xray(assets.xray_path, api_port)
+                    if snap is not None:
+                        self._signals.traffic_updated.emit(snap)
+                finally:
+                    self._traffic_polling = False
 
-        threading.Thread(target=worker, daemon=True, name="stats-poll").start()
+            threading.Thread(target=worker, daemon=True, name="stats-poll").start()
+        elif self._tun_active:
+            # TUN 模式核心是 sing-box，无 Xray stats API：读 TUN 网卡计数器，
+            # Sent=上传、Received=下载，增量喂给同一统计收集器。
+            self._traffic_polling = True
+            iface = self._settings.tun_interface_name
+
+            def tun_worker() -> None:
+                try:
+                    counters = read_adapter_counters(iface)
+                    if counters is not None:
+                        up, down = self._tun_tracker.update(*counters)
+                        snap = self._stats_collector.update_from_counters(up, down)
+                        self._signals.traffic_updated.emit(snap)
+                finally:
+                    self._traffic_polling = False
+
+            threading.Thread(target=tun_worker, daemon=True, name="tun-stats-poll").start()
 
     def _on_traffic_updated_ui(self, snap: TrafficSnapshot) -> None:
         q_status: QuotaStatus = self._traffic_guard.evaluate(snap.grand_total)
@@ -1991,27 +2419,299 @@ class MainWindow(QMainWindow):
         if q_status.newly_warned:
             self._log_store.append(q_status.message, source="CLIENT", level="WARN")
             if self._tray is not None:
-                self._tray.showMessage("Aviqo 流量预警", q_status.message, QSystemTrayIcon.MessageIcon.Warning, 4000)
+                self._tray.showMessage("JOVQO VPN 流量预警", q_status.message, QSystemTrayIcon.MessageIcon.Warning, 4000)
         if q_status.newly_tripped:
             self._log_store.append(q_status.message, source="CLIENT", level="ERROR")
             if self._tray is not None:
-                self._tray.showMessage("Aviqo 流量熔断提醒", q_status.message, QSystemTrayIcon.MessageIcon.Critical, 5000)
+                self._tray.showMessage("JOVQO VPN 流量限额提醒", q_status.message, QSystemTrayIcon.MessageIcon.Critical, 5000)
             if q_status.should_disconnect:
                 self._disconnect_vpn(user_initiated=True)
-                QMessageBox.warning(self, "已触发流量熔断", q_status.message)
+                QMessageBox.warning(self, "流量限额", q_status.message)
 
     def _reset_traffic_stats(self) -> None:
+        self._tun_tracker.reset()
         snap = self._stats_collector.reset_all()
         self._traffic_guard.reset()
         self._store.save_traffic_totals(0, 0)
         self._traffic_card.update_stats(snap, quota=self._traffic_guard.evaluate(0))
-        self._log_store.append("已清零本地累计流量并复位熔断保护。", source="CLIENT", level="INFO")
+        self._log_store.append("已清零本地累计流量。", source="CLIENT", level="INFO")
+
+    # ------------------------------------------------------------------
+    # OTA 软件更新：GitHub Releases 检查 → 弹窗确认 → 下载 SHA-256 校验 →
+    # 备份 → 脚本替换 → 失败回滚；无同名 .sha256 拒绝（core/ota_update.py）
+    # ------------------------------------------------------------------
+    def _ota_api_override(self) -> str | None:
+        # 本地 dummy 演练注入点：环境变量指向本地模拟 Releases API；
+        # 未设置时走官方仓库。只影响检查地址，确认门/校验/备份/回滚不变。
+        url = os.environ.get("JOVQO_OTA_API", "").strip()
+        return url or None
+
+    def _check_update(self, manual: bool) -> None:
+        if self._ota_busy:
+            dlg = getattr(self, "_ota_dialog", None)
+            if dlg is not None and not dlg.isVisible():
+                dlg.show()
+                dlg.raise_()
+            return
+        self._ota_busy = True
+        if manual and hasattr(self, "_ota_check_btn"):
+            self._ota_check_btn.setEnabled(False)
+            self._ota_status_lbl.setText("软件更新：检查中…")
+            if self._lang == "en":
+                _i18n_retranslate(self, "en")
+
+        def worker() -> None:
+            try:
+                result = check_latest(APP_VERSION, releases_api=self._ota_api_override())
+            except Exception as exc:  # check_latest 本身已兜底，这里防万一
+                result = {"status": "error", "detail": type(exc).__name__}
+            self._signals.ota_check_done.emit(result, manual)
+
+        threading.Thread(target=worker, daemon=True, name="ota-check").start()
+
+    def _on_ota_check_done_ui(self, result: dict, manual: bool) -> None:
+        self._ota_busy = False
+        if hasattr(self, "_ota_check_btn"):
+            self._ota_check_btn.setEnabled(True)
+        status = str(result.get("status") or "error")
+        if status == "update":
+            info = UpdateInfo(**result["update"])
+            self._ota_status_lbl.setText(f"软件更新：发现新版本 v{info.version}")
+            self._log_store.append(f"OTA：发现新版本 v{info.version}，等待用户确认。", source="CLIENT", level="INFO")
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle("软件更新")
+            notes = (info.notes or "").strip()
+            box.setText(
+                f"发现新版本 v{info.version}（当前 v{APP_VERSION}）。\n\n"
+                + (f"更新说明：\n{notes}\n\n" if notes else "")
+                + "⚠ 温馨提示：JOVQO VPN 是一款纯净的网络工具，不附带任何服务器资源。"
+                  "请根据您的需要自行配置代理服务，并请遵守当地法律法规。\n"
+                  "更新前请确认已阅读上方提示。\n\n"
+                + "确认后将下载更新包并校验 SHA-256，校验通过才备份当前版本并替换，"
+                  "替换失败自动回滚。更新期间将断开连接并重启软件。\n"
+                  "更新包已通过 SHA-256 校验，系统若弹出 SmartScreen 提示请选择「仍要运行」。"
+            )
+            update_btn = box.addButton("立即更新", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is update_btn:
+                self._apply_update(info)
+            else:
+                # 取消 = 不下载、不动任何文件
+                self._log_store.append("OTA：用户取消更新，未下载。", source="CLIENT", level="INFO")
+                self._ota_status_lbl.setText("软件更新：已取消，未下载")
+            if self._lang == "en":
+                _i18n_retranslate(self, "en")
+            return
+        if status == "latest":
+            msg = "软件更新：已是最新版本"
+        elif status == "no_release":
+            msg = "软件更新：暂无发布版本"
+        elif status == "refused":
+            reason = str(result.get("reason") or "")
+            if reason == "missing_sha256":
+                msg = "软件更新：新版本缺少校验文件，已拒绝更新"
+            elif reason == "missing_asset":
+                msg = "软件更新：新版本缺少 Windows 安装包，已拒绝更新"
+            else:
+                msg = "软件更新：新版本资产不合格，已拒绝更新"
+        else:
+            msg = "软件更新：检查失败，请稍后重试"
+        self._ota_status_lbl.setText(msg)
+        self._log_store.append(f"OTA 检查结果：{msg}（{status}）", source="CLIENT", level="INFO")
+        if self._lang == "en":
+            _i18n_retranslate(self, "en")
+        if manual:
+            QMessageBox.information(self, "软件更新", msg.replace("软件更新：", ""))
+
+    def _ota_tr(self, text: str) -> str:
+        return _i18n_translate(text, getattr(self, "_lang", "zh"))
+
+    def _apply_update(self, info: UpdateInfo) -> None:
+        if not getattr(sys, "frozen", False):
+            QMessageBox.warning(self, "软件更新", "开发模式下不执行 OTA 替换，请使用打包版。")
+            return
+        current_exe = Path(sys.executable)
+        if not os.access(current_exe.parent, os.W_OK):
+            QMessageBox.warning(self, "软件更新", "软件目录不可写，无法备份与替换。请以管理员身份运行或手动下载新版。")
+            return
+        dest_dir = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "JOVQO" / "update"
+        self._ota_busy = True
+        self._ota_cancel_event = threading.Event()
+        self._ota_last_event = None
+        self._ota_check_btn.setEnabled(False)
+        self._ota_status_lbl.setText(f"软件更新：正在下载 v{info.version} 并校验 SHA-256…")
+        if self._lang == "en":
+            _i18n_retranslate(self, "en")
+        dlg = _OtaProgressDialog(
+            self, self._ota_tr, info.version,
+            on_cancel=self._on_ota_cancel_clicked,
+            on_background=lambda: dlg.hide())
+        self._ota_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        cancel_event = self._ota_cancel_event
+
+        def worker() -> None:
+            try:
+                result = apply_update(
+                    info, current_exe, APP_VERSION, confirmed=True,
+                    dest_dir=dest_dir, cancel_event=cancel_event,
+                    progress=lambda ev: self._signals.ota_progress.emit(ev))
+            except Exception as exc:
+                result = {"status": "refused", "reason": "download_failed",
+                          "detail": type(exc).__name__}
+            self._signals.ota_apply_done.emit(result)
+
+        threading.Thread(target=worker, daemon=True, name="ota-apply").start()
+
+    def _on_ota_cancel_clicked(self) -> None:
+        ev = getattr(self, "_ota_cancel_event", None)
+        if ev is not None:
+            ev.set()
+        dlg = getattr(self, "_ota_dialog", None)
+        if dlg is not None:
+            dlg.cancel_btn.setEnabled(False)
+            dlg.cancel_btn.setText(self._ota_tr("取消中…"))
+
+    def _on_ota_progress_ui(self, event: dict) -> None:
+        """进度事件（工作线程经信号转主线程）：弹窗 + 状态栏同步刷新。"""
+        if not isinstance(event, dict):
+            return
+        self._ota_last_event = event
+        stage = str(event.get("stage") or "")
+        percent = event.get("percent")
+        downloaded = int(event.get("downloaded") or 0)
+        total = int(event.get("total") or 0)
+        speed = float(event.get("speed_bps") or 0.0)
+        eta = event.get("eta_sec")
+        stage_zh = _OTA_STAGE_ZH.get(stage, stage)
+        pct_txt = f"{percent:.1f}%" if isinstance(percent, (int, float)) else "…"
+        if hasattr(self, "_ota_status_lbl"):
+            self._ota_status_lbl.setText(f"软件更新：{stage_zh} {pct_txt}")
+            if self._lang == "en":
+                _i18n_retranslate(self, "en")
+        dlg = getattr(self, "_ota_dialog", None)
+        if dlg is None:
+            return
+        steps = " → ".join(
+            f"【{_OTA_STAGE_ZH[k]}】" if k == stage else _OTA_STAGE_ZH[k]
+            for k in _OTA_STAGE_ORDER)
+        if stage in ("failed", "cancelled"):
+            steps += f" → 【{stage_zh}】"
+        dlg.steps_lbl.setText(self._ota_tr(steps))
+        dlg.percent_lbl.setText(pct_txt)
+        if isinstance(percent, (int, float)):
+            dlg.bar.setRange(0, 1000)
+            dlg.bar.setValue(int(percent * 10))
+        else:
+            dlg.bar.setRange(0, 0)  # 总大小未知：不定进度，不编造百分比
+        dlg.stage_lbl.setText(self._ota_tr(f"阶段：{stage_zh}"))
+        eta_txt = "—" if eta is None else _format_duration(int(eta))
+        total_txt = format_bytes(total) if total else "—"
+        dlg.detail_lbl.setText(self._ota_tr(
+            f"已下载 {format_bytes(downloaded)} / {total_txt}"
+            f" · 速度 {format_bytes(speed)}/s · 剩余 {eta_txt}"))
+        # 备份/安装开始后不可取消（替换脚本已接管），禁用取消按钮防误点
+        if stage in ("backup", "installing", "done", "failed", "cancelled"):
+            dlg.cancel_btn.setEnabled(False)
+
+    def _close_ota_dialog(self) -> None:
+        dlg = getattr(self, "_ota_dialog", None)
+        self._ota_dialog = None
+        self._ota_cancel_event = None
+        if dlg is not None:
+            dlg._allow_close = True
+            dlg.close()
+            dlg.deleteLater()
+
+    def _on_ota_apply_done_ui(self, result: dict) -> None:
+        self._ota_busy = False
+        if hasattr(self, "_ota_check_btn"):
+            self._ota_check_btn.setEnabled(True)
+        status = str(result.get("status") or "")
+        if status == "scheduled":
+            # 替换脚本已在后台等待本进程退出：先正常断开、停核心、
+            # 解除 Kill Switch 与系统代理，再退出，脚本备份→替换→启动新版。
+            self._log_store.append(
+                f"OTA：更新包校验通过，备份 {result.get('backup', '')}，正在退出以完成替换。",
+                source="CLIENT", level="INFO")
+            self._ota_status_lbl.setText("软件更新：校验通过，正在重启完成更新…")
+            if self._lang == "en":
+                _i18n_retranslate(self, "en")
+            QTimer.singleShot(600, self.request_safe_quit)
+            return
+        self._close_ota_dialog()
+        if status == "cancelled":
+            msg = "软件更新：已取消更新，未替换，当前版本不受影响"
+            self._ota_status_lbl.setText(msg)
+            self._log_store.append("OTA：用户取消下载，未替换。", source="CLIENT", level="INFO")
+            if self._lang == "en":
+                _i18n_retranslate(self, "en")
+            return
+        if status == "updated":
+            msg = f"软件更新：已更新到 v{result.get('version', '')}，重启后生效"
+            self._ota_status_lbl.setText(msg)
+            self._log_store.append(f"OTA：{msg}", source="CLIENT", level="INFO")
+            if self._lang == "en":
+                _i18n_retranslate(self, "en")
+            QMessageBox.information(self, "软件更新", msg.replace("软件更新：", ""))
+            return
+        reason = str(result.get("reason") or status)
+        if reason == "checksum_failed":
+            msg = "软件更新：SHA-256 校验失败，已拒绝替换，当前版本不受影响"
+        elif reason in ("download_failed", "bad_checksum_file", "launcher_failed"):
+            msg = "软件更新：下载失败，已拒绝替换，当前版本不受影响"
+        elif reason == "missing_sha256":
+            msg = "软件更新：缺少校验文件，已拒绝更新"
+        elif reason == "not_newer":
+            msg = "软件更新：已是最新版本"
+        elif status == "rolled_back":
+            msg = "软件更新：替换失败，已自动回滚到当前版本"
+        else:
+            msg = "软件更新：更新未执行，当前版本不受影响"
+        detail = str(result.get("detail") or "")
+        self._ota_status_lbl.setText(msg)
+        self._log_store.append(
+            f"OTA 更新结果：{msg}（{status}/{reason}"
+            + (f"/{detail}" if detail else "") + "）",
+            source="CLIENT", level="WARN")
+        if self._lang == "en":
+            _i18n_retranslate(self, "en")
+        QMessageBox.warning(self, "软件更新", msg.replace("软件更新：", ""))
 
     def _toggle_connection(self) -> None:
-        if self._runner.is_running or self._reconnecting_state:
-            self._disconnect_vpn(user_initiated=True)
-        else:
-            self._connect_vpn(is_retry=False)
+        # 点击立刻有反馈：先把按钮切到「连接中…/断开中…」并禁用防连点，
+        # 下一帧再执行原有连接/断开逻辑，避免核心启动的同步耗时让界面像没反应。
+        if getattr(self, "_toggle_busy", False):
+            return
+        self._toggle_busy = True
+        disconnecting = (self._runner.is_running or self._reconnecting_state
+                         or self._kill_switch.is_armed)
+        btn = getattr(self, "_connect_btn", None)
+        if btn is not None:
+            btn.setText("断开中…" if disconnecting else "连接中…")
+            btn.setEnabled(False)
+            if getattr(self, "_lang", "zh") == "en":
+                _i18n_retranslate(self, "en")
+
+        def _run() -> None:
+            try:
+                if disconnecting:
+                    self._disconnect_vpn(user_initiated=True)
+                else:
+                    self._connect_vpn(is_retry=False)
+            finally:
+                self._toggle_busy = False
+                if btn is not None:
+                    btn.setEnabled(True)
+                # 状态以真实运行态为准刷新按钮文案（EN 模式随后再译）
+                self._refresh_dashboard()
+                if getattr(self, "_lang", "zh") == "en":
+                    _i18n_retranslate(self, "en")
+
+        QTimer.singleShot(0, _run)
 
     def _connect_vpn(self, is_retry: bool = False) -> None:
         node = self._get_selected_node()
@@ -2021,7 +2721,7 @@ class MainWindow(QMainWindow):
             return
         if node.is_placeholder():
             if not is_retry:
-                QMessageBox.warning(self, "当前为占位符节点", "当前节点仍为示例占位符，请先导入或编辑真实节点。")
+                QMessageBox.warning(self, "示例节点", "当前节点为示例节点，请先导入或编辑节点。")
             return
 
         errors = node.validate()
@@ -2031,15 +2731,34 @@ class MainWindow(QMainWindow):
             return
 
         assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
+        # TUN 模式统一走 sing-box 核心：Xray 原生 TUN 在 Windows 上会绑定全部临时
+        # UDP 端口导致内存 ~1GB；sing-box TUN 实测 <100MB 且真正接管路由。
         need_core = node.required_core()
+        if self._settings.tun_enabled and self._settings.get_tun_engine() == TunEngine.XRAY_TUN:
+            need_core = "sing-box"
         binary_path = assets.singbox_path if need_core == "sing-box" else assets.xray_path
         if not binary_path.is_file():
             if not is_retry:
-                QMessageBox.critical(
-                    self,
-                    f"未找到 {need_core} 核心",
-                    f"协议 {node.get_protocol().badge} 需要 {need_core} 核心，但未找到：\n{binary_path}\n\n请参考 bin/README.md 放置官方开源核心。",
-                )
+                if need_core == "sing-box":
+                    box = QMessageBox(self)
+                    box.setIcon(QMessageBox.Icon.Information)
+                    box.setWindowTitle("需要可选组件 sing-box")
+                    box.setText(
+                        f"协议 {node.get_protocol().badge} 需要 sing-box 核心。\n"
+                        "默认安装只带 Xray 主力核心，sing-box 可一键下载（自动校验 SHA-256）。"
+                    )
+                    dl_btn = box.addButton("立即下载 sing-box", QMessageBox.ButtonRole.AcceptRole)
+                    box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+                    box.exec()
+                    if box.clickedButton() is dl_btn:
+                        self._switch_page(5)
+                        self._download_component("singbox")
+                else:
+                    QMessageBox.critical(
+                        self,
+                        f"未找到 {need_core} 核心",
+                        f"协议 {node.get_protocol().badge} 需要 {need_core} 核心，但未找到：\n{binary_path}",
+                    )
             return
 
         # 停止旧实例后再进行端口占用预检
@@ -2051,8 +2770,10 @@ class MainWindow(QMainWindow):
         for pname, pnum in (("HTTP", self._settings.http_port), ("SOCKS5", self._settings.socks_port)):
             if not check_port_available(listen_bind, pnum):
                 msg = f"本地 {pname} 端口 {pnum} 已被其他程序占用，请在「偏好设置」更换端口。"
-                self._log_store.append(msg, source="CLIENT", level="ERROR")
-                if not is_retry:
+                self._cleanup_failed_connection(msg)
+                if is_retry:
+                    self._handle_retry_failure(msg)
+                else:
                     QMessageBox.warning(self, "端口冲突", msg)
                 return
 
@@ -2063,7 +2784,7 @@ class MainWindow(QMainWindow):
         q_pre = self._traffic_guard.evaluate(up_t + down_t)
         if q_pre.level.value == "tripped" and self._settings.get_breaker_action() == BreakerAction.DISCONNECT:
             if not is_retry:
-                QMessageBox.warning(self, "流量熔断生效中", "已达到流量上限，请先清零统计或提高限额。")
+                QMessageBox.warning(self, "流量限额", "已达到流量上限，请清零统计或提高限额。")
             return
 
         use_native_tun = False
@@ -2102,6 +2823,8 @@ class MainWindow(QMainWindow):
             self._log_store.append(w, source="CLIENT", level="WARN")
 
         try:
+            self._runner.memory_watchdog_enabled = bool(self._settings.memory_watchdog_enabled)
+            self._runner.memory_watchdog_threshold_mb = int(self._settings.memory_watchdog_threshold_mb)
             self._runner.start(binary_path, assets.asset_dir, config, core_name=need_core)
             if use_tun2socks:
                 self._tun_runner.start(
@@ -2114,11 +2837,20 @@ class MainWindow(QMainWindow):
             elif use_native_tun:
                 self._tun_active = True
         except Exception as exc:
-            self._tun_runner.stop()
-            self._tun_active = False
-            self._log_store.append(f"启动 {need_core} 失败：{exc}", source="CLIENT", level="ERROR")
-            if not is_retry:
-                QMessageBox.critical(self, "启动失败", str(exc))
+            code, title, advice = self._cleanup_failed_connection(f"启动 {need_core} 失败：{exc}")
+            if is_retry:
+                self._handle_retry_failure(f"[{code}] {title}")
+            else:
+                QMessageBox.critical(self, "启动失败", f"[{code}] {title}\n{advice}")
+            return
+
+        # 核心真起来才算已连接，起不来立刻清理+人话原因，禁止假装已连接
+        if not self._wait_core_ready(timeout_sec=5.0):
+            code, title, advice = self._cleanup_failed_connection("核心进程启动后立即退出或本地端口未监听（超时）")
+            if is_retry:
+                self._handle_retry_failure(f"[{code}] {title}")
+            else:
+                QMessageBox.critical(self, "连接失败", f"[{code}] {title}\n{advice}")
             return
 
         self._reconnecting_state = False
@@ -2131,12 +2863,36 @@ class MainWindow(QMainWindow):
             self._auto_switch_timer.setInterval(max(15, self._settings.auto_switch_interval_sec) * 1000)
             self._auto_switch_timer.start()
 
+        if self._settings.kill_switch_enabled:
+            ok_ks, ks_msg = self._kill_switch.arm(
+                binary_path,
+                node_address=str(getattr(node, "address", "") or ""),
+                tun_interface_name=self._settings.tun_interface_name if self._tun_active else "",
+            )
+            self._log_store.append(ks_msg, source="CLIENT", level="INFO" if ok_ks else "ERROR")
+            if not ok_ks:
+                # Kill Switch 开着却武装失败：中止连接，绝不假装受保护。
+                self._uptime_timer.stop()
+                self._traffic_timer.stop()
+                self._auto_switch_timer.stop()
+                self._connected_at = None
+                self._cleanup_failed_connection(f"Kill Switch 武装失败，已中止连接防泄漏：{ks_msg}")
+                if is_retry:
+                    self._reconnecting_state = True
+                    self._handle_retry_failure(ks_msg)
+                else:
+                    QMessageBox.critical(
+                        self,
+                        "Kill Switch 武装失败",
+                        ks_msg + "\n\n已中止本次连接，避免在无断线保护状态下明文泄漏。"
+                        "请以管理员身份运行，或在「安全与备份」关闭 Kill Switch 后再连接。",
+                    )
+                self._refresh_dashboard()
+                self._refresh_security_page()
+                return
+
         if self._settings.auto_enable_system_proxy:
             self._log_store.append(self._proxy_manager.enable("127.0.0.1", self._settings.http_port), source="CLIENT", level="INFO")
-
-        if self._settings.kill_switch_enabled:
-            ok_ks, ks_msg = self._kill_switch.arm(binary_path)
-            self._log_store.append(ks_msg, source="CLIENT", level="INFO" if ok_ks else "WARN")
 
         self._log_store.append(
             f"已通过 {need_core} 连接 [{node.get_protocol().badge}] {node.name} ({node.address}:{node.port}) · "
@@ -2144,6 +2900,8 @@ class MainWindow(QMainWindow):
             source="CLIENT",
             level="INFO",
         )
+        self._tun_tracker.reset()
+        self._set_conn_state(ConnectionState.CONNECTED)
         self._refresh_dashboard()
         self._refresh_security_page()
         self._refresh_audit_json()
@@ -2159,18 +2917,24 @@ class MainWindow(QMainWindow):
         self._auto_switch_timer.stop()
         self._connected_at = None
 
+        self._tun_tracker.reset()
         self._stats_collector.reset_session()
         up_t, down_t = self._stats_collector.get_persisted_totals()
         self._store.save_traffic_totals(up_t, down_t)
 
-        if self._kill_switch.is_armed and user_initiated:
-            self._log_store.append(self._kill_switch.disarm(), source="CLIENT", level="INFO")
+        if user_initiated:
+            # 手动断开必须放行：即使 is_armed 标记丢了也要探测残留并解除，
+            # 否则浏览器/其他 VPN 全被防火墙挡住（2026-12-23 实机事故）。
+            msg = self._kill_switch.disarm()
+            self._log_store.append(msg, source="CLIENT",
+                                   level="ERROR" if "失败" in msg else "INFO")
         if self._proxy_manager.is_enabled_by_app:
             self._log_store.append(self._proxy_manager.disable(), source="CLIENT", level="INFO")
 
         self._tun_runner.stop()
         self._tun_active = False
         self._runner.stop()
+        self._set_conn_state(ConnectionState.DISCONNECTED)
         self._refresh_dashboard()
         self._refresh_security_page()
 
@@ -2185,29 +2949,51 @@ class MainWindow(QMainWindow):
         if self._proxy_manager.is_enabled_by_app:
             self._log_store.append(self._proxy_manager.disable(), source="CLIENT", level="WARN")
 
-        plan = self._reconnect.on_unexpected_disconnect()
-        if plan.should_retry:
-            self._reconnecting_state = True
-            self._reconnect_generation += 1
-            gen = self._reconnect_generation
-            self._log_store.append(
-                f"断线自动重连：第 {plan.attempt}/{plan.max_retries} 次，{plan.delay_seconds} 秒后重试...",
-                source="CLIENT",
-                level="WARN",
-            )
-            self._refresh_dashboard()
-            QTimer.singleShot(plan.delay_seconds * 1000, lambda g=gen: self._execute_scheduled_reconnect(g))
+        if self._schedule_reconnect():
             return
 
         self._reconnecting_state = False
-        # 若所有重连均耗尽且未处于用户手动保持 Kill Switch 锁定，提醒用户
         self._refresh_dashboard()
         self._refresh_security_page()
         QMessageBox.warning(
             self,
             "核心已停止",
-            f"核心意外退出（退出码 {returncode}）。系统代理已自动关闭；"
-            + ("Kill Switch 防火墙保护仍处于激活状态，防止明文泄漏。" if self._kill_switch.is_armed else "请查看实时日志排查。"),
+            f"核心意外退出（退出码 {returncode}），自动重连已耗尽。系统代理已自动关闭；"
+            + ("Kill Switch 防火墙保护仍处于激活状态，防止明文泄漏。手动断开可解除。" if self._kill_switch.is_armed else "请查看实时日志排查。"),
+        )
+
+    def _schedule_reconnect(self) -> bool:
+        """按退避计划排下一次重连；返回是否已排。"""
+        plan = self._reconnect.on_unexpected_disconnect()
+        if not plan.should_retry:
+            return False
+        self._set_conn_state(ConnectionState.RECONNECTING)
+        self._reconnecting_state = True
+        self._reconnect_generation += 1
+        gen = self._reconnect_generation
+        self._log_store.append(
+            f"断线自动重连：第 {plan.attempt}/{plan.max_retries} 次，{plan.delay_seconds} 秒后重试...",
+            source="CLIENT",
+            level="WARN",
+        )
+        self._refresh_dashboard()
+        QTimer.singleShot(plan.delay_seconds * 1000, lambda g=gen: self._execute_scheduled_reconnect(g))
+        return True
+
+    def _handle_retry_failure(self, reason: str) -> None:
+        """重连尝试本身失败（端口占用/核心起不来/KS 武装失败）时继续退避，
+        不再一次失败就放弃。耗尽后弹窗明示，KS 武装状态保持防泄漏。"""
+        self._log_store.append(f"自动重连尝试失败：{reason}", source="CLIENT", level="ERROR")
+        if self._schedule_reconnect():
+            return
+        self._reconnecting_state = False
+        self._refresh_dashboard()
+        self._refresh_security_page()
+        QMessageBox.warning(
+            self,
+            "自动重连失败",
+            f"核心意外退出后自动重连已耗尽：{reason}\n"
+            + ("Kill Switch 防火墙保护仍处于激活状态，防止明文泄漏。手动断开可解除。" if self._kill_switch.is_armed else "请查看实时日志排查后手动连接。"),
         )
 
     def _execute_scheduled_reconnect(self, generation: int) -> None:
@@ -2223,12 +3009,17 @@ class MainWindow(QMainWindow):
         self._store.save_settings(self._settings)
         if checked:
             if self._runner.is_running and self._runner.active_binary_path is not None:
-                ok, msg = self._kill_switch.arm(self._runner.active_binary_path)
+                _node = self._get_selected_node()
+                ok, msg = self._kill_switch.arm(
+                    self._runner.active_binary_path,
+                    node_address=str(getattr(_node, "address", "") or "") if _node else "",
+                    tun_interface_name=self._settings.tun_interface_name if self._tun_active else "",
+                )
                 self._log_store.append(msg, source="CLIENT", level="INFO" if ok else "WARN")
                 if not ok:
                     self._settings.kill_switch_enabled = False
                     self._store.save_settings(self._settings)
-                    QMessageBox.warning(self, "Kill Switch 提示", msg)
+                    QMessageBox.warning(self, "断线保护", msg)
             else:
                 self._log_store.append("已预约 Kill Switch：连接节点后自动激活防火墙规则。", source="CLIENT", level="INFO")
         else:
@@ -2413,7 +3204,7 @@ class MainWindow(QMainWindow):
             level="INFO",
         )
         self._refresh_all_views()
-        QMessageBox.information(self, "导入成功", f"从{source_label}成功导入 {len(new_nodes)} 个节点！")
+        QMessageBox.information(self, "导入成功", f"从{source_label}成功导入 {len(new_nodes)} 个节点。")
 
     def _import_from_clipboard(self) -> None:
         clip_text = QApplication.clipboard().text() or ""
@@ -2611,7 +3402,7 @@ class MainWindow(QMainWindow):
             self._log_store.append(f"[快捷键] {self._proxy_manager.disable()}", source="CLIENT", level="INFO")
             self._refresh_dashboard()
             if self._tray is not None:
-                self._tray.showMessage("Aviqo 快捷键", "已关闭系统代理", QSystemTrayIcon.MessageIcon.Information, 1800)
+                self._tray.showMessage("JOVQO VPN 快捷键", "已关闭系统代理", QSystemTrayIcon.MessageIcon.Information, 1800)
             return
 
         if not self._runner.is_running:
@@ -2624,7 +3415,7 @@ class MainWindow(QMainWindow):
             self._refresh_dashboard()
 
         if self._tray is not None and self._proxy_manager.is_enabled_by_app:
-            self._tray.showMessage("Aviqo 快捷键", f"已开启系统代理 (:{self._settings.http_port})", QSystemTrayIcon.MessageIcon.Information, 1800)
+            self._tray.showMessage("JOVQO VPN 快捷键", f"已开启系统代理 (:{self._settings.http_port})", QSystemTrayIcon.MessageIcon.Information, 1800)
 
     def _on_quick_autoswitch_toggled(self, checked: bool) -> None:
         self._settings.auto_switch_enabled = checked
@@ -2670,7 +3461,7 @@ class MainWindow(QMainWindow):
         if decision.should_switch and decision.target_node is not None:
             self._log_store.append(f"[自动切换] {decision.reason}", source="CLIENT", level="WARN")
             if self._tray is not None:
-                self._tray.showMessage("Aviqo 节点自动切换", decision.reason, QSystemTrayIcon.MessageIcon.Information, 3200)
+                self._tray.showMessage("JOVQO VPN 节点自动切换", decision.reason, QSystemTrayIcon.MessageIcon.Information, 3200)
             self._select_node(decision.target_node)
 
     def _set_routing_mode(self, mode: RoutingMode) -> None:
@@ -2703,7 +3494,7 @@ class MainWindow(QMainWindow):
     def _on_exit_ip_ready_ui(self, info: ExitIpInfo) -> None:
         self._check_ip_btn.setEnabled(True)
         self._hero_ip_btn.setEnabled(True)
-        self._check_ip_btn.setText("一键测出口 IP")
+        self._check_ip_btn.setText("检测出口 IP")
         self._last_exit_ip = info
         mode_tag = "经代理出口" if info.via_proxy else "本机直连"
         if info.ok:
@@ -2797,7 +3588,7 @@ class MainWindow(QMainWindow):
                     )
                     parsed = parse_subscription_content(raw, subscription_id=sub.id)
                     self._signals.subscription_updated.emit(sub.id, parsed.nodes, parsed.skipped_count, "")
-                except SubscriptionError as exc:
+                except Exception as exc:  # 解析异常也不能让 worker 静默死亡卡死按钮
                     self._signals.subscription_updated.emit(sub.id, None, 0, str(exc))
 
         threading.Thread(target=worker, daemon=True, name="node-sub-update").start()
@@ -2815,6 +3606,13 @@ class MainWindow(QMainWindow):
             self._finish_sub_auto_item(ok=False)
             return
         nodes_list: list[ProxyNode] = list(new_nodes) if isinstance(new_nodes, list) else []
+        if not nodes_list and any(n.subscription_id == sub_id for n in self._nodes):
+            # 拉到 0 节点多半是格式变化/被墙返回 HTML，绝不清空原有节点
+            self._log_store.append(f"订阅「{name}」返回 0 个节点，已保留原有节点未清空。", source="CLIENT", level="WARN")
+            if not in_auto_batch:
+                QMessageBox.warning(self, "订阅更新失败", f"{name}：返回 0 个节点，已保留原有节点。")
+            self._finish_sub_auto_item(ok=False)
+            return
         # 保留当前选中节点：新节点 ID 随机生成，按连接身份匹配回选中
         prev_selected = self._get_selected_node()
         kept = [n for n in self._nodes if n.subscription_id != sub_id]
@@ -3134,7 +3932,7 @@ class MainWindow(QMainWindow):
         self._log_view.clear()
 
     def _export_logs(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "导出日志", "aviqo.log", "日志文件 (*.log *.txt)")
+        path, _ = QFileDialog.getSaveFileName(self, "导出日志", "jovqo.log", "日志文件 (*.log *.txt)")
         if path:
             Path(path).write_text(self._log_store.export_text(), encoding="utf-8")
 
@@ -3173,6 +3971,7 @@ class MainWindow(QMainWindow):
         url = self._exit_ip_preset_combo.itemData(index)
         if url:
             self._exit_ip_url_edit.setText(str(url))
+            self._exit_ip_url_edit.setCursorPosition(0)
 
     def _browse_core_binary(self, target_edit: QLineEdit, title: str) -> None:
         ff = "可执行文件 (*.exe);;所有文件 (*)" if sys.platform == "win32" else "所有文件 (*)"
@@ -3188,7 +3987,7 @@ class MainWindow(QMainWindow):
 
         self._settings.theme = str(self._theme_combo.currentData() or ThemeName.OBSIDIAN.value)
         self._settings.tun_engine = str(self._tun_engine_combo.currentData() or TunEngine.XRAY_TUN.value)
-        self._settings.tun_interface_name = self._tun_iface_edit.text().strip() or "AviqoTun"
+        self._settings.tun_interface_name = self._tun_iface_edit.text().strip() or "JOVQO VPN Tun"
         self._settings.tun_mtu = self._tun_mtu_spin.value()
 
         self._settings.auto_switch_enabled = self._autoswitch_chk.isChecked()

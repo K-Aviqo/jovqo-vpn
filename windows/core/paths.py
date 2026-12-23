@@ -1,4 +1,4 @@
-"""Aviqo 统一路径解析器（兼容源码运行、PyInstaller --onefile 与只读安装目录）。"""
+"""JOVQO VPN 统一路径解析器（兼容源码运行、PyInstaller --onefile 与只读安装目录）。"""
 
 from __future__ import annotations
 
@@ -12,18 +12,18 @@ import sys
 class AppPaths:
     """应用运行时的全部目录路径。"""
 
-    app_dir: Path        # 程序所在目录（Aviqo.exe 同级目录或源码根目录）
+    app_dir: Path        # 程序所在目录（JOVQO VPN.exe 同级目录或源码根目录）
     resource_dir: Path   # 只读内嵌资源目录（PyInstaller --onefile 下为 sys._MEIPASS）
     bin_dir: Path        # Xray 核心、Geo 数据与可选 TUN 组件目录（<app_dir>/bin）
-    config_dir: Path     # 用户可写配置目录（优先便携 <app_dir>/config，不可写回退 %LOCALAPPDATA%/Aviqo/config）
+    config_dir: Path     # 用户可写配置目录（优先便携 <app_dir>/config，不可写回退 %LOCALAPPDATA%/JOVQO VPN/config）
 
     @property
     def icon_ico(self) -> Path:
-        return self.resource_dir / "assets" / "aviqo.ico"
+        return self.resource_dir / "assets" / "jovqo.ico"
 
     @property
     def icon_png(self) -> Path:
-        return self.resource_dir / "assets" / "aviqo.png"
+        return self.resource_dir / "assets" / "jovqo.png"
 
     @property
     def rules_cache_dir(self) -> Path:
@@ -59,7 +59,7 @@ def resolve_app_paths(entry_file: Path | None = None) -> AppPaths:
         config_dir = portable_config
     else:
         local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home())
-        config_dir = Path(local_app_data) / "Aviqo" / "config"
+        config_dir = Path(local_app_data) / "JOVQO VPN" / "config"
         config_dir.mkdir(parents=True, exist_ok=True)
 
     return AppPaths(

@@ -1,0 +1,28 @@
+name: Release (OTA)
+# Push tag vX.Y.Z -> CI builds asset + same-name .sha256 -> GitHub Release.
+# Clients update via OTA with progress bar; no building on a personal PC.
+on:
+  push: {tags: ["v*"]}
+  workflow_dispatch:
+    inputs: {tag: {description: "Existing tag, e.g. v4.2.2", required: true}}
+permissions: {contents: write}
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults: {run: {working-directory: windows}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ inputs.tag || github.ref }}"}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install -r requirements.txt pyinstaller
+      - shell: pwsh
+        run: |
+          $tag="${{ inputs.tag || github.ref_name }}"; $v=$tag.TrimStart("v")
+          if ((Get-Content core/models.py -Raw) -notmatch "APP_VERSION\s*=\s*`"$v`"") { throw "version mismatch $tag" }
+          pyinstaller build/JOVQO-VPN.spec --clean --noconfirm
+          $a="jovqo-vpn-windows-$tag.exe"; Copy-Item "dist/JOVQO VPN.exe" $a
+          $h=(Get-FileHash $a -Algorithm SHA256).Hash.ToLower(); "$h  $a" | Out-File -Encoding ascii "$a.sha256"
+          gh release view $tag 2>$null; if ($LASTEXITCODE -ne 0) { gh release create $tag --title "JOVQO VPN $tag" --generate-notes }
+          gh release upload $tag $a "$a.sha256" --clobber
+        env: {GH_TOKEN: "${{ github.token }}"}

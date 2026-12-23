@@ -1,4 +1,4 @@
-"""Aviqo v4.0 数据模型定义（作者：K总）。
+"""JOVQO VPN v4.0 数据模型定义（作者：JOVQO）。
 
 支持多协议（VLESS+REALITY+Vision / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC）、
 负载均衡、故障转移、TUN 模式、DNS 防泄漏、Kill Switch、配置加密存储、局域网共享与自动备份。
@@ -13,9 +13,11 @@ from typing import Any
 import uuid
 
 
-APP_NAME = "Aviqo"
-APP_VERSION = "4.0.0"
-APP_AUTHOR = "K总"
+APP_NAME = "JOVQO VPN"
+# 版本号唯一来源：关于页显示、OTA 检查、打包版本信息都以此为准；
+# 发版先改这里再打 GitHub tag（vX.Y.Z 与之对应）。
+APP_VERSION = "4.2.2"
+APP_AUTHOR = "JOVQO"
 
 PLACEHOLDER_UUID = "00000000-0000-0000-0000-000000000000"
 PLACEHOLDER_SERVER = "node.example.com"
@@ -23,7 +25,7 @@ PLACEHOLDER_PUBLIC_KEY = "REPLACE_WITH_REALITY_PUBLIC_KEY"
 PLACEHOLDER_SHORT_ID = "REPLACE_WITH_SHORT_ID"
 PLACEHOLDER_SNI = "www.example-sni.com"
 PLACEHOLDER_PASSWORD = "REPLACE_WITH_PASSWORD"
-PLACEHOLDER_SUB_URL = "https://sub.example.com/aviqo-placeholder"
+PLACEHOLDER_SUB_URL = "https://sub.example.com/jovqo-placeholder"
 PLACEHOLDER_RULE_URL = "https://rules.example.com/cn-direct.list"
 
 SUPPORTED_FINGERPRINTS = (
@@ -143,9 +145,9 @@ class ThemeName(str, Enum):
     @property
     def label(self) -> str:
         return {
-            ThemeName.OBSIDIAN: "深空曜石 · Liquid Glass (暗)",
-            ThemeName.PORCELAIN: "苹果冰瓷 · Liquid Glass (亮)",
-            ThemeName.MIDNIGHT: "午夜靛蓝 · Liquid Glass (暗)",
+            ThemeName.OBSIDIAN: "曜石黑（深色）",
+            ThemeName.PORCELAIN: "瓷白（浅色）",
+            ThemeName.MIDNIGHT: "午夜蓝（深色）",
         }[self]
 
 
@@ -188,7 +190,7 @@ class BreakerAction(str, Enum):
     def label(self) -> str:
         return {
             BreakerAction.WARN_ONLY: "仅弹窗与托盘警告提醒",
-            BreakerAction.DISCONNECT: "自动熔断：断开连接并关闭系统代理",
+            BreakerAction.DISCONNECT: "自动断开连接并关闭系统代理",
         }[self]
 
 
@@ -434,11 +436,12 @@ class CachedRuleSet:
 
 @dataclass
 class AppSettings:
-    """Aviqo v4.0 完整本地配置（纯本地存储，支持 DPAPI / AES-256-GCM 加密）。"""
+    """JOVQO VPN v4.0 完整本地配置（纯本地存储，支持 DPAPI / AES-256-GCM 加密）。"""
 
     selected_node_id: str = ""
     routing_mode: str = RoutingMode.BYPASS_CN.value
     theme: str = ThemeName.OBSIDIAN.value
+    font_scale: float = 1.0  # 大字模式 1.0 / 1.15 / 1.3
     language: str = "zh"  # 界面语言 zh | en（默认中文）
     http_port: int = 10809
     socks_port: int = 10808
@@ -477,7 +480,7 @@ class AppSettings:
     # TUN 模式
     tun_enabled: bool = False
     tun_engine: str = TunEngine.XRAY_TUN.value
-    tun_interface_name: str = "AviqoTun"
+    tun_interface_name: str = "JOVQO VPN Tun"
     tun_mtu: int = 1500
 
     # 测速与节点自动切换
@@ -493,6 +496,10 @@ class AppSettings:
     # 断线自动重连
     auto_reconnect_enabled: bool = True
     auto_reconnect_max_retries: int = 5
+
+    # 内核内存看门狗（超阈值自动重启内核恢复连接）
+    memory_watchdog_enabled: bool = True
+    memory_watchdog_threshold_mb: int = 300
 
     # 订阅自动更新（后台定时拉取全部节点订阅）
     subscription_auto_update_enabled: bool = True
@@ -556,6 +563,7 @@ class AppSettings:
             selected_node_id=str(data.get("selected_node_id") or ""),
             routing_mode=str(data.get("routing_mode") or RoutingMode.BYPASS_CN.value),
             theme=str(data.get("theme") or ThemeName.OBSIDIAN.value),
+            font_scale=min(1.3, max(1.0, float(data.get("font_scale") or 1.0))),
             language="en" if data.get("language") == "en" else "zh",
             http_port=int(data.get("http_port") or 10809),
             socks_port=int(data.get("socks_port") or 10808),
@@ -584,7 +592,7 @@ class AppSettings:
             observatory_probe_url=str(data.get("observatory_probe_url") or "https://www.gstatic.com/generate_204"),
             tun_enabled=bool(data.get("tun_enabled", False)),
             tun_engine=str(data.get("tun_engine") or TunEngine.XRAY_TUN.value),
-            tun_interface_name=str(data.get("tun_interface_name") or "AviqoTun"),
+            tun_interface_name=("JOVQO VPN Tun" if str(data.get("tun_interface_name") or "") in ("", "AviqoTun") else str(data.get("tun_interface_name"))),
             tun_mtu=int(data.get("tun_mtu") or 1500),
             latency_mode=str(data.get("latency_mode") or LatencyMode.TCP_PING.value),
             latency_test_url=str(data.get("latency_test_url") or "http://www.gstatic.com/generate_204"),
@@ -596,6 +604,8 @@ class AppSettings:
             auto_switch_min_gain_ms=max(10, int(data.get("auto_switch_min_gain_ms") or 50)),
             auto_reconnect_enabled=bool(data.get("auto_reconnect_enabled", True)),
             auto_reconnect_max_retries=max(1, int(data.get("auto_reconnect_max_retries") or 5)),
+            memory_watchdog_enabled=bool(data.get("memory_watchdog_enabled", True)),
+            memory_watchdog_threshold_mb=max(100, int(data.get("memory_watchdog_threshold_mb") or 300)),
             subscription_auto_update_enabled=bool(data.get("subscription_auto_update_enabled", True)),
             subscription_auto_update_interval_hours=(
                 int(data.get("subscription_auto_update_interval_hours") or 12)

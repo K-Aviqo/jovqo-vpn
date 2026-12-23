@@ -34,10 +34,11 @@ def parse_xray_stats_json(raw_json: str) -> tuple[int, int]:
             value = max(0, int(item.get("value") or 0))
         except (ValueError, TypeError):
             value = 0
-        if name == "outbound>>>proxy>>>traffic>>>uplink":
-            up = value
-        elif name == "outbound>>>proxy>>>traffic>>>downlink":
-            down = value
+        # 单节点 tag=proxy，均衡池 tag=proxy-0/proxy-1...，全部累加
+        if name.startswith("outbound>>>proxy") and name.endswith(">>>traffic>>>uplink"):
+            up += value
+        elif name.startswith("outbound>>>proxy") and name.endswith(">>>traffic>>>downlink"):
+            down += value
     return up, down
 
 

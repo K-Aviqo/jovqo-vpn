@@ -124,19 +124,30 @@ class SystemProxyManager:
         current = self._backend.read()
         applied_server = str(marker.get("applied_server", "")) if marker else ""
 
-        if was_managed or (applied_server and current.server == applied_server) or current.enabled:
-            self._backend.write(
-                ProxySnapshot(
-                    enabled=False,
-                    server=current.server,
-                    override=current.override or DEFAULT_BYPASS_LIST,
+        # 只动本程序自己开的代理；别人的代理（v2rayN 等）绝不关
+        if was_managed or (applied_server and current.server == applied_server):
+            if marker and "previous_enabled" in marker:
+                # 恢复开启前的原代理配置，而不是简单关掉
+                self._backend.write(
+                    ProxySnapshot(
+                        enabled=bool(marker.get("previous_enabled")),
+                        server=str(marker.get("previous_server") or ""),
+                        override=str(marker.get("previous_override") or ""),
+                    )
                 )
-            )
+            else:
+                self._backend.write(
+                    ProxySnapshot(
+                        enabled=False,
+                        server=current.server,
+                        override=current.override or DEFAULT_BYPASS_LIST,
+                    )
+                )
             self._clear_marker()
-            return "已关闭 Windows 系统代理（ProxyEnable=0）"
+            return "已关闭 Windows 系统代理并恢复原配置"
 
         self._clear_marker()
-        return "系统代理已处于关闭状态"
+        return "系统代理非本程序开启，未作改动"
 
     def recover_from_dirty_exit(self) -> str | None:
         marker = self._load_marker()

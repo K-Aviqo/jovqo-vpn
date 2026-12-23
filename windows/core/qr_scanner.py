@@ -49,7 +49,7 @@ def decode_qr_from_image_file(image_path: Path) -> list[str]:
             return [i.data.decode("utf-8", errors="replace").strip() for i in items if i.data]
     except ImportError as exc:
         raise QrScanError(
-            "未安装本地扫码依赖，请运行 `pip install opencv-python-headless`（纯离线扫码，无需联网）。"
+            "扫码是可选组件，当前未安装。请改用剪贴板或手动导入节点（纯离线扫码组件可后续按需添加）。"
         ) from exc
 
 

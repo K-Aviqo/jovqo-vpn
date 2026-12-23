@@ -153,7 +153,7 @@ def fetch_rule_subscription_text(
 
         headers = {
             "Host": f"{host}:{port}" if parsed.port else host,
-            "User-Agent": "Aviqo/3.0",
+            "User-Agent": "JOVQO-VPN/3.0",
             "Accept": "text/plain,text/yaml,*/*",
             "Connection": "close",
         }

@@ -126,3 +126,17 @@ def find_fastest_node(
         if res is not None and res.ok and res.latency_ms is not None:
             return node
     return None
+
+
+def wait_local_port(port: int, timeout_sec: float = 5.0, is_alive=None) -> bool:
+    """等本地代理端口可连（核心真起来才算已连接），上限 timeout_sec。"""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if is_alive is not None and not is_alive():
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=0.3):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return bool(is_alive()) if is_alive is not None else False
