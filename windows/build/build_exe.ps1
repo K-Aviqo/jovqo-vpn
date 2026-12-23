@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    一键将 JOVQO VPN v4.0（作者：K总）打包为单个 Windows 可执行文件 (dist\JOVQO VPN.exe)。
+    一键将 JOVQO VPN v4.0（作者：JOVQO）打包为单个 Windows 可执行文件 (dist\JOVQO VPN.exe)。
 #>
 param(
     [switch]$CleanVenv
@@ -49,6 +49,6 @@ $Hash = (Get-FileHash $ExePath -Algorithm SHA256).Hash
 $SizeMB = [Math]::Round((Get-Item $ExePath).Length / 1MB, 2)
 
 Write-Host ""
-Write-Host "JOVQO VPN v4.0（作者：K总）打包完成！" -ForegroundColor Green
+Write-Host "JOVQO VPN v4.0（作者：JOVQO）打包完成！" -ForegroundColor Green
 Write-Host "EXE 路径 : $ExePath ($SizeMB MB)"
 Write-Host "SHA-256  : $Hash"
