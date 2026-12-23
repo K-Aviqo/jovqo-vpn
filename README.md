@@ -1,14 +1,12 @@
-# Aviqo
+# JOVQO VPN
 
-**Aviqo** = **Avi**（飞行 / flight）+ **qo**（独创后缀 / a coined suffix）——自由飞的连接。
-Aviqo = *Avi* (flight) + *qo* (a coined suffix) — a connection that flies free.
+**JOVQO VPN** 是一款跨平台网络工具客户端，支持 Windows / macOS / Android / iOS。
 
-> K总 · Aviqo 作者。致敬马斯克——代码开放，连接自由。我们的征途是星辰大海。
->
-> K · Author of Aviqo. In tribute to Elon Musk — open code, free connection. Our journey is to the stars and the sea.
+JOVQO VPN is a cross-platform network tool client for Windows, macOS, Android, and iOS.
 
-液态玻璃（Liquid Glass）风格的跨平台代理客户端，零遥测、零联网上报：所有联网只在你主动点击时发生（订阅更新、延迟测试、出口 IP / DNS 检测）。
-A Liquid-Glass cross-platform proxy client with zero telemetry: network activity only happens when you explicitly trigger it (subscription update, latency test, exit-IP / DNS checks).
+零遥测、零联网上报：所有联网只在你主动点击时发生（订阅更新、延迟测试、出口 IP / DNS 检测）。
+
+Zero telemetry: network activity only happens when you explicitly trigger it (subscription update, latency test, exit-IP / DNS checks).
 
 ## 平台状态 / Platform status
 
@@ -18,7 +16,7 @@ A Liquid-Glass cross-platform proxy client with zero telemetry: network activity
 | macOS (`macos/`) | ✅ 真连接 Real connection | SwiftUI，Intel + Apple Silicon 内核，系统代理模式；TUN 待 NetworkExtension 签名 |
 | Android (`android/`) | ✅ 真连接 Real connection | Kotlin + Compose，VpnService + arm64 内核 |
 | iOS (`ios/`) | ⏳ 待签名 Awaiting signing | 功能齐全，真隧道需 Apple Developer NetworkExtension 签名（免费自签无隧道权限） |
-| 内核 Core (`core/`) | ✅ Aviqo Core | 基于 Xray-core 的 fork，见下 |
+| 内核 Core (`core/`) | ✅ JOVQO Core | 基于 Xray-core 的 fork，见下 |
 | KGlass (`kglass/`) | 🧪 硬件/驱动工具 | Windows 硬件检测 + 驱动安装，建议独立仓库发布（见 `kglass/README.md`） |
 
 ## 功能 / Features
@@ -32,19 +30,20 @@ A Liquid-Glass cross-platform proxy client with zero telemetry: network activity
 
 ## 内核与许可证 / Core & licensing
 
-- 客户端代码：MIT License，作者 K总（见 `LICENSE`）
-- **Aviqo Core**（`core/`）是 [XTLS/Xray-core](https://github.com/XTLS/Xray-core) 的衍生 fork，遵循 **Mozilla Public License 2.0**：保留上游版权声明与 `core/LICENSE`、`core/NOTICE`，修改部分源码随本仓库开放。关于页亦标注「基于 Xray」。
+- 客户端代码：MIT License（见 `LICENSE`）
+- **JOVQO Core**（`core/`）是 [XTLS/Xray-core](https://github.com/XTLS/Xray-core) 的衍生 fork，遵循 **Mozilla Public License 2.0**；上游版权与许可文本保留在 `core/` 内。
 - geoip/geosite 数据来自 Loyalsoldier/v2ray-rules-dat，Release 包内附带，源码仓库不含二进制。
 
 ## 构建 / Build
 
-- **Windows**：Python 3.11+，`pip install -r windows/requirements.txt`，运行 `python windows/main.py`；打包 `pyinstaller windows/build/Aviqo.spec`。内核二进制放 `windows/bin/`（Release 提供）。
-- **macOS**：macOS 14+ / Xcode 16+，`cd macos && swift run AviqoMac`。内核二进制放 `macos/../bin/`（Release 提供 Intel/Apple Silicon 双版）。
-- **Android**：Android Studio 打开 `android/` 构建；arm64 内核 `libaviqo-core.so` 与 geo 数据放 `app/src/main/jniLibs/arm64-v8a/` 与 `assets/`（Release 提供）。
+- **Windows**：Python 3.11+，`pip install -r windows/requirements.txt`，运行 `python windows/main.py`；打包 `pyinstaller windows/JOVQO.spec`。
+- **macOS**：macOS 14+ / Xcode 16+，`cd macos && swift run`。内核二进制放 `macos/../bin/`（Release 提供 Intel/Apple Silicon 版）。
+- **Android**：Android Studio 打开 `android/` 构建；arm64 内核 `.so` 与 geo 数据放 `app/src/main/jniLibs/arm64-v8a/` 与 `assets/`（见 `android/README.md`）。
 - **iOS**：Xcode 打开 `ios/`，需 Apple Developer 账号签名 NetworkExtension 才能真连隧道。
 - **Core**：Go 工具链，`cd core && go build ./main`（交叉编译 `GOOS/GOARCH` 按目标平台）。
 
 ## 免责声明 / Disclaimer
 
-本软件仅供学习与合法用途，使用者须遵守所在国家/地区法律法规。作者不提供任何节点服务。
-For study and lawful use only. Users must comply with local laws. No proxy service is provided.
+JOVQO VPN 是一款干净的网络工具（clean network tool）。本项目不提供、不运营任何服务器资源，也不提供任何节点或代理服务；所有服务器与连接配置均须由使用者自行准备、自行配置（configure yourself）。使用者须遵守所在国家/地区的法律法规（obey local laws），并自行承担使用本软件的全部责任。
+
+JOVQO VPN is a clean network tool. This project does not provide or operate any server resources, nodes, or proxy services; users must prepare and configure their own servers and connections themselves. Users must obey local laws and regulations and bear full responsibility for their use of this software.
