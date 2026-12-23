@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     _font = QFont()
     _font.setFamilies(["Segoe UI", "Microsoft YaHei UI", "PingFang SC"])
     _font.setPixelSize(15)
-    _font.setWeight(QFont.Weight.DemiBold)
+    _font.setWeight(QFont.Weight.Normal)
     _font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     _font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
     app.setFont(_font)

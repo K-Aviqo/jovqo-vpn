@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSpinBox,
     QStackedWidget,
@@ -129,7 +130,7 @@ from ui.i18n import translate as _i18n_translate
 from ui.node_dialog import NodeEditDialog
 from ui.qr_dialog import QrShareDialog
 from ui.rule_subscription_dialog import RuleSubscriptionManagerDialog
-from ui.styles import build_stylesheet, is_dark_theme
+from ui.styles import build_stylesheet, get_palette, is_dark_theme
 from ui.subscription_dialog import SubscriptionManagerDialog
 from ui.widgets import (
     CapsuleToggleSwitch,
@@ -537,14 +538,15 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(14, 22, 14, 16)
         layout.setSpacing(5)
 
-        brand_box = QVBoxLayout()
-        brand_box.setSpacing(2)
-        title = QLabel(f"{APP_NAME}  v{APP_VERSION}")
+        brand_box = QHBoxLayout()
+        brand_box.setSpacing(8)
+        title = QLabel(APP_NAME)
         title.setObjectName("BrandTitle")
-        subtitle = QLabel(APP_AUTHOR)
-        subtitle.setObjectName("BrandSubtitle")
+        badge = QLabel(f"v{APP_VERSION}")
+        badge.setObjectName("VersionBadge")
         brand_box.addWidget(title)
-        brand_box.addWidget(subtitle)
+        brand_box.addWidget(badge)
+        brand_box.addStretch(1)
         layout.addLayout(brand_box)
         layout.addSpacing(12)
 
@@ -563,21 +565,11 @@ class MainWindow(QMainWindow):
             btn = QPushButton(label)
             btn.setObjectName("NavButton")
             btn.setIcon(make_sidebar_icon(kind, active=(idx == 0)))
-            btn.setIconSize(QSize(26, 26))
+            btn.setIconSize(QSize(20, 20))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, page_idx=idx: self._switch_page(page_idx))
             self._nav_buttons.append(btn)
             layout.addWidget(btn)
-
-        layout.addSpacing(10)
-        self._lang_btn = QPushButton("  中文 · EN")
-        self._lang_btn.setObjectName("NavButton")
-        self._lang_btn.setIcon(make_sidebar_icon("globe", active=False))
-        self._lang_btn.setIconSize(QSize(26, 26))
-        self._lang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._lang_btn.setToolTip("切换界面语言 / Switch language")
-        self._lang_btn.clicked.connect(self._toggle_language)
-        layout.addWidget(self._lang_btn)
 
         layout.addStretch(1)
 
@@ -600,10 +592,22 @@ class MainWindow(QMainWindow):
         sc_layout.addWidget(privacy_lbl)
         layout.addWidget(status_card)
 
+        divider = QFrame()
+        divider.setObjectName("SidebarDivider")
+        divider.setFrameShape(QFrame.Shape.HLine)
+        layout.addWidget(divider)
+        self._lang_btn = QPushButton("  中文 · EN")
+        self._lang_btn.setObjectName("LangButton")
+        self._lang_btn.setIcon(make_sidebar_icon("globe", active=False))
+        self._lang_btn.setIconSize(QSize(16, 16))
+        self._lang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._lang_btn.setToolTip("切换界面语言 / Switch language")
+        self._lang_btn.clicked.connect(self._toggle_language)
+        layout.addWidget(self._lang_btn)
         self._theme_btn = QPushButton("  切换主题")
-        self._theme_btn.setObjectName("NavButton")
+        self._theme_btn.setObjectName("ThemeButton")
         self._theme_btn.setIcon(make_sidebar_icon("theme", active=False))
-        self._theme_btn.setIconSize(QSize(26, 26))
+        self._theme_btn.setIconSize(QSize(16, 16))
         self._theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._theme_btn.clicked.connect(self._cycle_theme)
         layout.addWidget(self._theme_btn)
@@ -862,16 +866,17 @@ class MainWindow(QMainWindow):
         layout.setSpacing(11)
 
         top = QHBoxLayout()
-        title = QLabel("节点与多协议导入")
+        title_box = QVBoxLayout(); title_box.setSpacing(2)
+        title = QLabel("节点与订阅")
         title.setObjectName("PageTitle")
-        top.addWidget(title)
+        subtitle = QLabel("管理代理节点和订阅来源")
+        subtitle.setObjectName("PageSubtitle")
+        title_box.addWidget(title); title_box.addWidget(subtitle)
+        top.addLayout(title_box)
         top.addStretch(1)
-
-        self._node_search = QLineEdit()
-        self._node_search.setPlaceholderText("搜索名称 / 协议 / 服务器...")
-        self._node_search.setFixedWidth(230)
-        self._node_search.textChanged.connect(self._refresh_nodes_table)
-        top.addWidget(self._node_search)
+        self._node_status_pill = QLabel("")
+        self._node_status_pill.setObjectName("StatusPill")
+        top.addWidget(self._node_status_pill)
         layout.addLayout(top)
 
         toolbar = QVBoxLayout()
@@ -907,11 +912,21 @@ class MainWindow(QMainWindow):
         add_btn = QPushButton("+ 新增节点")
         add_btn.clicked.connect(self._add_node)
 
-        toolbar_row1 = QHBoxLayout(); toolbar_row1.setSpacing(7)
+        for _btn, _kind in ((clip_btn, "plus"), (scan_btn, "scan"), (sub_mgr_btn, "list"),
+                            (self._sub_update_btn, "refresh"), (self._test_all_btn, "bolt"),
+                            (sort_btn, "sort"), (fastest_btn, "target")):
+            _btn.setIcon(make_sidebar_icon(_kind, active=False))
+            _btn.setIconSize(QSize(16, 16))
+        self._node_search = QLineEdit()
+        self._node_search.setPlaceholderText("搜索名称 / 协议 / 服务器...")
+        self._node_search.setFixedWidth(240)
+        self._node_search.textChanged.connect(self._refresh_nodes_table)
+        toolbar_row1 = QHBoxLayout(); toolbar_row1.setSpacing(8)
         for w in (clip_btn, scan_btn, sub_mgr_btn, self._sub_update_btn):
             toolbar_row1.addWidget(w)
         toolbar_row1.addStretch(1)
-        toolbar_row2 = QHBoxLayout(); toolbar_row2.setSpacing(7)
+        toolbar_row2 = QHBoxLayout(); toolbar_row2.setSpacing(8)
+        toolbar_row2.addWidget(self._node_search)
         for w in (self._test_all_btn, sort_btn, fastest_btn):
             toolbar_row2.addWidget(w)
         toolbar_row2.addStretch(1)
@@ -932,22 +947,35 @@ class MainWindow(QMainWindow):
         b_layout.addWidget(b_lbl)
         layout.addWidget(self._placeholder_banner)
 
-        self._nodes_table = QTableWidget(0, 6)
-        self._nodes_table.setHorizontalHeaderLabels(["状态", "协议", "节点名称", "服务器", "来源 / 均衡池", "延迟"])
+        self._nodes_table = QTableWidget(0, 5)
+        self._nodes_table.setHorizontalHeaderLabels(["状态", "节点名称", "协议", "延迟", "来源 / 均衡池"])
+        self._nodes_table.setShowGrid(False)
+        self._nodes_table.verticalHeader().setDefaultSectionSize(56)
+        self._nodes_table.setColumnWidth(0, 96)
+        self._nodes_table.setColumnWidth(2, 112)
         self._nodes_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._nodes_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._nodes_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._nodes_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._nodes_table.verticalScrollBar().setSingleStep(24)
         self._nodes_table.verticalHeader().setVisible(False)
-        self._nodes_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self._nodes_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self._nodes_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self._nodes_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._nodes_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._nodes_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self._nodes_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self._nodes_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self._nodes_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self._nodes_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self._nodes_table.cellDoubleClicked.connect(self._on_node_double_clicked)
         layout.addWidget(self._nodes_table, 1)
+        footer_row = QHBoxLayout()
+        self._node_footer_lbl = QLabel("")
+        self._node_footer_lbl.setObjectName("NodeFooter")
+        footer_row.addWidget(self._node_footer_lbl)
+        footer_row.addStretch(1)
+        hint = QLabel("双击节点快速切换")
+        hint.setObjectName("NodeFooter")
+        footer_row.addWidget(hint)
+        layout.addLayout(footer_row)
 
         actions = QHBoxLayout()
         select_btn = QPushButton("设为当前")
@@ -1839,7 +1867,10 @@ class MainWindow(QMainWindow):
             # 选中态图标全亮，未选中只降亮度（与批准效果图一致）
             kinds = getattr(self, "_nav_icon_kinds", [])
             if i < len(kinds):
-                btn.setIcon(make_sidebar_icon(kinds[i], active=(i == index)))
+                pal = get_palette(self._settings.get_theme())
+                btn.setIcon(make_sidebar_icon(
+                    kinds[i], active=(i == index),
+                    color=pal["accent"] if i == index else pal["text_muted"]))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
@@ -1885,7 +1916,21 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(build_stylesheet(theme, getattr(self._settings, 'font_scale', 1.0)))
         apply_windows_liquid_glass(int(self.winId()), dark=is_dark_theme(theme))
-        self._theme_btn.setText(f"  配色：{theme.name.title()}")
+        if hasattr(self, "_theme_btn"):
+            self._theme_btn.setText(f"  {theme.label}")
+        # 图标随主题重绘：选中=强调色，未选中=次级灰
+        pal = get_palette(theme)
+        kinds = getattr(self, "_nav_icon_kinds", [])
+        cur = self._pages.currentIndex() if hasattr(self, "_pages") else 0
+        for i, btn in enumerate(getattr(self, "_nav_buttons", [])):
+            if i < len(kinds):
+                btn.setIcon(make_sidebar_icon(
+                    kinds[i], active=(i == cur),
+                    color=pal["accent"] if i == cur else pal["text_muted"]))
+        if hasattr(self, "_lang_btn"):
+            self._lang_btn.setIcon(make_sidebar_icon("globe", active=False, color=pal["text_muted"]))
+        if hasattr(self, "_theme_btn"):
+            self._theme_btn.setIcon(make_sidebar_icon("theme", active=False, color=pal["text_muted"]))
 
     def _toggle_language(self) -> None:
         """中/EN 界面语言切换（默认中文，选择持久化到本地配置）。"""
@@ -1925,7 +1970,7 @@ class MainWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def _cycle_theme(self) -> None:
-        order = [ThemeName.OBSIDIAN, ThemeName.PORCELAIN, ThemeName.MIDNIGHT]
+        order = [ThemeName.PORCELAIN, ThemeName.MIDNIGHT, ThemeName.OBSIDIAN]
         cur = self._settings.get_theme()
         nxt = order[(order.index(cur) + 1) % len(order)]
         self._apply_theme(nxt)
@@ -2100,6 +2145,12 @@ class MainWindow(QMainWindow):
             self._tray_connect_action.setText("断开连接" if (running or self._reconnecting_state) else "连接")
             self._tray_proxy_action.setText("关闭系统代理" if proxy_on else "开启系统代理")
 
+    def _select_node_by_id(self, node_id: str) -> None:
+        for node in self._nodes:
+            if node.id == node_id:
+                self._select_node(node)
+                return
+
     def _refresh_nodes_table(self) -> None:
         keyword = self._node_search.text().strip().lower() if hasattr(self, "_node_search") else ""
         sub_names = {s.id: s.name for s in self._subscriptions}
@@ -2118,48 +2169,59 @@ class MainWindow(QMainWindow):
         self._nodes_table.setRowCount(len(self._visible_nodes))
         self._placeholder_banner.setVisible(any(n.is_placeholder() for n in self._nodes))
 
+        pal = get_palette(self._settings.get_theme())
+        current_name = ""
         for row, node in enumerate(self._visible_nodes):
             selected = node.id == self._settings.selected_node_id
-            status_item = QTableWidgetItem("● 当前" if selected else "○")
             if selected:
-                status_item.setForeground(QColor("#0A84FF"))
-
-            proto_item = QTableWidgetItem(node.get_protocol().badge)
-            proto_item.setForeground(QColor("#38BDF8"))
-
+                current_name = node.name
+            # 状态：radio（点击设为当前）
+            radio = QRadioButton("当前" if selected else "")
+            radio.setChecked(selected)
+            radio.clicked.connect(
+                lambda _c=False, nid=node.id: self._select_node_by_id(nid))
+            self._nodes_table.setItem(row, 0, QTableWidgetItem(""))
+            self._nodes_table.setCellWidget(row, 0, radio)
+            # 节点名称双行：名称 + 灰字服务器地址
             name_text = f"{node.name} [占位符]" if node.is_placeholder() else node.name
-            name_item = QTableWidgetItem(name_text)
-            server_item = QTableWidgetItem(f"{node.address}:{node.port}")
-
+            name_item = QTableWidgetItem(f"{name_text}\n{node.address}:{node.port}")
+            name_item.setForeground(QColor(pal["text_primary"]))
+            name_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self._nodes_table.setItem(row, 1, name_item)
+            # 协议胶囊
+            capsule = QLabel(node.get_protocol().badge)
+            capsule.setObjectName("ProtocolCapsule")
+            capsule.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._nodes_table.setItem(row, 2, QTableWidgetItem(""))
+            self._nodes_table.setCellWidget(row, 2, capsule)
+            # 延迟彩点
+            lat = self._latencies.get(node.id)
+            if lat is None:
+                lat_item = QTableWidgetItem("○ 未测试")
+                lat_item.setForeground(QColor(pal["text_muted"]))
+            elif lat.ok and lat.latency_ms is not None:
+                lat_item = QTableWidgetItem(f"● {lat.latency_ms} ms")
+                lat_item.setForeground(QColor(
+                    pal["green"] if lat.latency_ms < 120
+                    else pal["amber"] if lat.latency_ms < 280 else pal["red"]))
+            else:
+                lat_item = QTableWidgetItem("● 失败")
+                lat_item.setToolTip(lat.error)
+                lat_item.setForeground(QColor(pal["red"]))
+            self._nodes_table.setItem(row, 3, lat_item)
+            # 来源
             origin = sub_names.get(node.subscription_id, "手动")
             pool_tag = " · ★ 池" if node.id in pool_ids else ""
             meta_item = QTableWidgetItem(f"{origin}{pool_tag}")
-
-            lat = self._latencies.get(node.id)
-            if lat is None:
-                lat_item = QTableWidgetItem("未测试")
-                lat_item.setForeground(QColor("#8E8E93"))
-            elif lat.ok and lat.latency_ms is not None:
-                lat_item = QTableWidgetItem(f"{lat.latency_ms} ms")
-                if lat.latency_ms < 120:
-                    lat_item.setForeground(QColor("#30D158"))
-                elif lat.latency_ms < 280:
-                    lat_item.setForeground(QColor("#FF9F0A"))
-                else:
-                    lat_item.setForeground(QColor("#FF453A"))
-            else:
-                lat_item = QTableWidgetItem("失败")
-                lat_item.setToolTip(lat.error)
-                lat_item.setForeground(QColor("#FF453A"))
-
-            self._nodes_table.setItem(row, 0, status_item)
-            self._nodes_table.setItem(row, 1, proto_item)
-            self._nodes_table.setItem(row, 2, name_item)
-            self._nodes_table.setItem(row, 3, server_item)
+            meta_item.setForeground(QColor(pal["text_secondary"]))
             self._nodes_table.setItem(row, 4, meta_item)
-            self._nodes_table.setItem(row, 5, lat_item)
             if selected:
                 self._nodes_table.selectRow(row)
+        if hasattr(self, "_node_status_pill"):
+            self._node_status_pill.setText(
+                f"● 当前：{current_name}" if current_name else "○ 未选择节点")
+        if hasattr(self, "_node_footer_lbl"):
+            self._node_footer_lbl.setText(f"共 {len(self._visible_nodes)} 个节点")
 
     def _refresh_component_status(self) -> None:
         try:
@@ -4094,7 +4156,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "端口冲突", "HTTP、SOCKS5 与 Stats API 三个端口不能重复。")
             return
 
-        self._settings.theme = str(self._theme_combo.currentData() or ThemeName.OBSIDIAN.value)
+        self._settings.theme = str(self._theme_combo.currentData() or ThemeName.PORCELAIN.value)
         self._settings.tun_engine = str(self._tun_engine_combo.currentData() or TunEngine.XRAY_TUN.value)
         self._settings.tun_interface_name = self._tun_iface_edit.text().strip() or "JOVQO VPN Tun"
         self._settings.tun_mtu = self._tun_mtu_spin.value()

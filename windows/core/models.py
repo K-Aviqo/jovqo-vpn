@@ -16,7 +16,7 @@ import uuid
 APP_NAME = "JOVQO VPN"
 # 版本号唯一来源：关于页显示、OTA 检查、打包版本信息都以此为准；
 # 发版先改这里再打 GitHub tag（vX.Y.Z 与之对应）。
-APP_VERSION = "4.2.9"
+APP_VERSION = "4.3.0"
 APP_AUTHOR = "JOVQO"
 
 PLACEHOLDER_UUID = "00000000-0000-0000-0000-000000000000"
@@ -138,16 +138,16 @@ class BalancerMode(str, Enum):
 
 
 class ThemeName(str, Enum):
-    OBSIDIAN = "obsidian"
-    PORCELAIN = "porcelain"
-    MIDNIGHT = "midnight"
+    PORCELAIN = "porcelain"  # 浅色高级（默认）
+    MIDNIGHT = "midnight"    # 石板灰 · 紫点缀
+    OBSIDIAN = "obsidian"    # 深色高级
 
     @property
     def label(self) -> str:
         return {
-            ThemeName.OBSIDIAN: "曜石黑（深色）",
-            ThemeName.PORCELAIN: "瓷白（浅色）",
-            ThemeName.MIDNIGHT: "午夜蓝（深色）",
+            ThemeName.PORCELAIN: "浅色高级（默认）",
+            ThemeName.MIDNIGHT: "石板灰 · 紫点缀",
+            ThemeName.OBSIDIAN: "深色高级",
         }[self]
 
 
@@ -440,7 +440,7 @@ class AppSettings:
 
     selected_node_id: str = ""
     routing_mode: str = RoutingMode.BYPASS_CN.value
-    theme: str = ThemeName.OBSIDIAN.value
+    theme: str = ThemeName.PORCELAIN.value
     font_scale: float = 1.0  # 大字模式 1.0 / 1.15 / 1.3
     language: str = "zh"  # 界面语言 zh | en（默认中文）
     http_port: int = 10809
@@ -528,7 +528,7 @@ class AppSettings:
         try:
             return ThemeName(self.theme)
         except ValueError:
-            return ThemeName.OBSIDIAN
+            return ThemeName.PORCELAIN
 
     def get_tun_engine(self) -> TunEngine:
         try:
@@ -562,7 +562,7 @@ class AppSettings:
         return cls(
             selected_node_id=str(data.get("selected_node_id") or ""),
             routing_mode=str(data.get("routing_mode") or RoutingMode.BYPASS_CN.value),
-            theme=str(data.get("theme") or ThemeName.OBSIDIAN.value),
+            theme=str(data.get("theme") or ThemeName.PORCELAIN.value),
             font_scale=min(1.3, max(1.0, float(data.get("font_scale") or 1.0))),
             language="en" if data.get("language") == "en" else "zh",
             http_port=int(data.get("http_port") or 10809),

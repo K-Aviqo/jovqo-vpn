@@ -29,7 +29,7 @@ _spec.loader.exec_module(mod)
 IS_VPN = mod.REPO.endswith("jovqo-vpn")
 EXE = ("jovqo-vpn-windows-v9.9.9.exe" if IS_VPN
        else "jovqo-pc-doctor-windows-v9.9.9.exe")
-CURRENT = "4.2.9" if IS_VPN else "1.0.6"
+CURRENT = "4.3.0" if IS_VPN else "1.0.6"
 PAYLOAD = (b"JOVQO-OTA-R2-" * 40_000)[:500_001]
 GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 WRONG_SHA = hashlib.sha256(b"tampered").hexdigest()

@@ -445,7 +445,7 @@ def create_app_icon(connected: bool = False, ico_path: Path | None = None) -> QI
     return QIcon(pix)
 
 
-def make_sidebar_icon(kind: str, active: bool = True) -> QIcon:
+def make_sidebar_icon(kind: str, active: bool = True, color: str | None = None) -> QIcon:
     """侧边栏统一图标（LIU 2026-12-20 批准效果图）：24 网格、2.2 线宽、
     圆角端点、蓝→紫渐变描边；选中态全亮，未选中只降亮度。
     kind: dashboard/nodes/split/shield/log/settings/globe/theme
@@ -459,17 +459,13 @@ def make_sidebar_icon(kind: str, active: bool = True) -> QIcon:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(scale, scale)
 
+    # v4.3.0：单色线性图标，颜色随主题（active=强调色，未选中=次级灰）
+    base = QColor(color or ("#1D4ED8" if active else "#64748B"))
     grad = QLinearGradient(2, 2, 22, 22)
-    if active:
-        grad.setColorAt(0.0, QColor("#5B8CFF"))
-        grad.setColorAt(1.0, QColor("#A855F7"))
-    else:
-        c1 = QColor("#5B8CFF"); c1.setAlpha(175)
-        c2 = QColor("#A855F7"); c2.setAlpha(175)
-        grad.setColorAt(0.0, c1)
-        grad.setColorAt(1.0, c2)
+    grad.setColorAt(0.0, base)
+    grad.setColorAt(1.0, base)
     brush = QBrush(grad)
-    pen = QPen(brush, 2.2)
+    pen = QPen(brush, 1.8)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     painter.setPen(pen)
@@ -537,5 +533,28 @@ def make_sidebar_icon(kind: str, active: bool = True) -> QIcon:
         painter.setBrush(brush)
         painter.drawPie(QRectF(3.8, 3.8, 16.4, 16.4), 90 * 16, 180 * 16)
         painter.restore()
+    elif kind == "plus":
+        line(12, 5, 12, 19); line(5, 12, 19, 12)
+    elif kind == "scan":
+        for x1,y1,x2,y2 in [(4,8,4,4),(4,4,8,4),(16,4,20,4),(20,4,20,8),(20,16,20,20),(20,20,16,20),(8,20,4,20),(4,20,4,16)]:
+            line(x1,y1,x2,y2)
+        line(4, 12, 20, 12)
+    elif kind == "list":
+        for y in (6, 12, 18):
+            dot(5, y, 1.3); line(9, y, 20, y)
+    elif kind == "refresh":
+        painter.drawArc(QRectF(5, 5, 14, 14), 60 * 16, 300 * 16)
+        line(19, 4, 19, 9); line(19, 9, 14, 9)
+    elif kind == "bolt":
+        path = QPainterPath(); path.moveTo(13, 3); path.lineTo(6, 13); path.lineTo(11, 13)
+        path.lineTo(10, 21); path.lineTo(18, 10); path.lineTo(13, 10); path.closeSubpath()
+        painter.drawPath(path)
+    elif kind == "sort":
+        line(7, 5, 7, 19); line(4, 16, 7, 19); line(10, 16, 7, 19)
+        line(14, 7, 20, 7); line(14, 12, 19, 12); line(14, 17, 17, 17)
+    elif kind == "target":
+        painter.drawEllipse(QPointF(12, 12), 8, 8)
+        painter.drawEllipse(QPointF(12, 12), 4.5, 4.5)
+        dot(12, 12, 1.6)
     painter.end()
     return QIcon(pix)

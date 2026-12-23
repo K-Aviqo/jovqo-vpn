@@ -1,11 +1,9 @@
-"""JOVQO VPN v3.0 玻璃设计语言多主题样式表。
+"""JOVQO VPN 设计系统（v4.3.0 可切换主题）。
 
-配色参考 Surge / Shadowrocket / Clash Verge 国际化专业风格：
-- Obsidian（深空曜石玻璃 · 默认）
-- Porcelain（冰瓷玻璃 · 浅色）
-- Midnight（午夜靛蓝玻璃 · Shadowrocket 致敬）
-
-说明：100% 使用本机系统字体栈，不加载任何远程字体或外部 CSS。
+- 浅色高级（默认）：暖米白 + 石墨字 + 单一深蓝强调
+- 石板灰 · 紫点缀：灰阶为主，紫只在主按钮/选中/当前标签
+- 深色高级：深海军蓝炭黑 + 青绿强调
+三级文字灰阶、取消全局粗体；100% 系统字体，不加载远程字体。
 """
 
 from __future__ import annotations
@@ -22,90 +20,63 @@ def _check_icon_url() -> str:
 
 
 THEME_PALETTES: dict[ThemeName, dict[str, str]] = {
-    ThemeName.OBSIDIAN: {
-        "is_dark": "1",
-        "window_grad": "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0A0E17, stop:0.55 #0F1524, stop:1 #111827)",
-        "sidebar_bg": "rgba(17, 23, 36, 0.96)",
-        "glass_top": "rgba(34, 43, 63, 0.985)",
-        "glass_bot": "rgba(21, 27, 42, 0.975)",
-        "glass_border": "rgba(255, 255, 255, 0.20)",
-        "glass_specular": "rgba(255, 255, 255, 0.14)",
-        "subtle_bg": "rgba(255, 255, 255, 0.13)",
-        "text_primary": "#FFFFFF",
-        "text_secondary": "#E8EEF9",
-        "text_muted": "#D6E0F2",
-        "accent": "#6366F1",
-        "accent_2": "#8B5CF6",
-        "accent_soft": "rgba(99, 102, 241, 0.22)",
-        "green": "#30D158",
-        "red": "#FF453A",
-        "amber": "#FF9F0A",
-        "input_bg": "rgba(13, 18, 30, 0.98)",
-        "input_border": "rgba(255, 255, 255, 0.22)",
-        "code_bg": "rgba(9, 13, 22, 0.99)",
-        "nav_hover": "rgba(255, 255, 255, 0.08)",
-        "divider": "rgba(255, 255, 255, 0.09)",
-    },
+    # A 浅色高级中性（默认）
     ThemeName.PORCELAIN: {
         "is_dark": "0",
-        "window_grad": "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #E6EEF8, stop:0.5 #EFF4FA, stop:1 #F6F8FC)",
-        "sidebar_bg": "rgba(241, 245, 251, 0.96)",
-        "glass_top": "rgba(255, 255, 255, 0.99)",
-        "glass_bot": "rgba(247, 250, 255, 0.985)",
-        "glass_border": "rgba(15, 23, 42, 0.16)",
-        "glass_specular": "rgba(255, 255, 255, 0.96)",
-        "subtle_bg": "rgba(15, 23, 42, 0.045)",
-        "text_primary": "#0B1220",
-        "text_secondary": "#1C2C42",
-        "text_muted": "#2E4059",
-        "accent": "#4F46E5",
-        "accent_2": "#7C3AED",
-        "accent_soft": "rgba(79, 70, 229, 0.13)",
-        "green": "#16A34A",
-        "red": "#E11D48",
-        "amber": "#D97706",
-        "input_bg": "rgba(255, 255, 255, 0.99)",
-        "input_border": "rgba(15, 23, 42, 0.14)",
-        "code_bg": "rgba(248, 250, 252, 0.99)",
-        "nav_hover": "rgba(15, 23, 42, 0.05)",
-        "divider": "rgba(15, 23, 42, 0.08)",
+        "window_grad": "#FAF9F6",
+        "sidebar_bg": "#F3F1EC",
+        "glass_top": "#FFFFFF", "glass_bot": "#FFFFFF",
+        "glass_border": "#E5E1D8", "glass_specular": "#FFFFFF",
+        "subtle_bg": "#F1EEE7",
+        "text_primary": "#1C2321", "text_secondary": "#4B5563", "text_muted": "#7A828E",
+        "accent": "#1D4ED8", "accent_2": "#1D4ED8", "on_accent": "#FFFFFF",
+        "accent_soft": "#E3EBFB",
+        "green": "#15803D", "red": "#DC2626", "amber": "#B45309",
+        "input_bg": "#FFFFFF", "input_border": "#D8D3C8", "code_bg": "#F7F5F0",
+        "nav_hover": "#EBE7DD", "divider": "#E5E1D8",
     },
+    # C 石板灰 + 少量紫点缀
     ThemeName.MIDNIGHT: {
+        "is_dark": "0",
+        "window_grad": "#F8FAFC",
+        "sidebar_bg": "#F1F5F9",
+        "glass_top": "#FFFFFF", "glass_bot": "#FFFFFF",
+        "glass_border": "#E2E8F0", "glass_specular": "#FFFFFF",
+        "subtle_bg": "#F1F5F9",
+        "text_primary": "#0F172A", "text_secondary": "#475569", "text_muted": "#64748B",
+        "accent": "#6D28D9", "accent_2": "#6D28D9", "on_accent": "#FFFFFF",
+        "accent_soft": "#EDE9FE",
+        "green": "#15803D", "red": "#DC2626", "amber": "#B45309",
+        "input_bg": "#FFFFFF", "input_border": "#CBD5E1", "code_bg": "#F8FAFC",
+        "nav_hover": "#E8EEF5", "divider": "#E2E8F0",
+    },
+    # B 深色高级
+    ThemeName.OBSIDIAN: {
         "is_dark": "1",
-        "window_grad": "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #080E20, stop:0.55 #0E1733, stop:1 #141B3A)",
-        "sidebar_bg": "rgba(13, 21, 46, 0.96)",
-        "glass_top": "rgba(30, 43, 80, 0.985)",
-        "glass_bot": "rgba(17, 26, 50, 0.975)",
-        "glass_border": "rgba(148, 163, 255, 0.26)",
-        "glass_specular": "rgba(186, 230, 253, 0.16)",
-        "subtle_bg": "rgba(148, 163, 255, 0.08)",
-        "text_primary": "#FFFFFF",
-        "text_secondary": "#EEF1FF",
-        "text_muted": "#DEE6FF",
-        "accent": "#6366F1",
-        "accent_2": "#A78BFA",
-        "accent_soft": "rgba(99, 102, 241, 0.25)",
-        "green": "#34D399",
-        "red": "#FB7185",
-        "amber": "#FBBF24",
-        "input_bg": "rgba(10, 16, 36, 0.98)",
-        "input_border": "rgba(148, 163, 255, 0.20)",
-        "code_bg": "rgba(8, 13, 28, 0.99)",
-        "nav_hover": "rgba(148, 163, 255, 0.10)",
-        "divider": "rgba(148, 163, 255, 0.12)",
+        "window_grad": "#0E1622",
+        "sidebar_bg": "#0B1220",
+        "glass_top": "#16202F", "glass_bot": "#131C29",
+        "glass_border": "#26344A", "glass_specular": "#26344A",
+        "subtle_bg": "#1A2637",
+        "text_primary": "#F2F5F9", "text_secondary": "#B6C2D2", "text_muted": "#8296AC",
+        "accent": "#14B8A6", "accent_2": "#14B8A6", "on_accent": "#04211D",
+        "accent_soft": "#123B3A",
+        "green": "#34D399", "red": "#F87171", "amber": "#FBBF24",
+        "input_bg": "#111B29", "input_border": "#2B3C55", "code_bg": "#0B1220",
+        "nav_hover": "#182638", "divider": "#223148",
     },
 }
 
 
 def get_palette(theme: ThemeName) -> dict[str, str]:
-    return THEME_PALETTES.get(theme, THEME_PALETTES[ThemeName.OBSIDIAN])
+    return THEME_PALETTES.get(theme, THEME_PALETTES[ThemeName.PORCELAIN])
 
 
 def is_dark_theme(theme: ThemeName) -> bool:
     return get_palette(theme)["is_dark"] == "1"
 
 
-def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 1.0) -> str:
+def build_stylesheet(theme: ThemeName = ThemeName.PORCELAIN, font_scale: float = 1.0) -> str:
     p = get_palette(theme)
     css = f"""
     QMainWindow, QDialog {{
@@ -113,7 +84,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         color: {p['text_primary']};
         font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
     }}
 
     QScrollArea, QScrollArea > QWidget > QWidget {{
@@ -124,17 +95,17 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         color: {p['text_primary']};
         font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
     }}
 
     QMenu {{
-        background-color: #141B2D;
-        color: #FFFFFF;
-        border: 1px solid rgba(255, 255, 255, 0.16);
+        background-color: {p['input_bg']};
+        color: {p['text_primary']};
+        border: 1px solid {p['glass_border']};
         border-radius: 10px;
         padding: 6px;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
     }}
 
     QMenu::item {{
@@ -173,7 +144,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
 
     #BrandSubtitle {{
         font-size: 14px;
-        font-weight: 600;
+        font-weight: 400;
         color: {p['text_secondary']};
         letter-spacing: 0.2px;
     }}
@@ -185,7 +156,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         padding: 10px 14px;
         text-align: left;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
         color: {p['text_secondary']};
     }}
 
@@ -198,7 +169,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         background-color: {p['accent_soft']};
         border: 1px solid {p['glass_border']};
         color: {p['text_primary']};
-        font-weight: 600;
+        font-weight: 400;
     }}
 
     QFrame#Card {{
@@ -229,14 +200,14 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
 
     QLabel#SecondaryText {{
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
         line-height: 1.45;
         color: {p['text_secondary']};
     }}
 
     QLabel#MutedText {{
         font-size: 14px;
-        font-weight: 600;
+        font-weight: 400;
         line-height: 1.45;
         color: {p['text_muted']};
     }}
@@ -260,7 +231,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         border-radius: 10px;
         padding: 6px 14px;
         font-size: 14px;
-        font-weight: 600;
+        font-weight: 400;
         color: {p['text_secondary']};
     }}
 
@@ -293,10 +264,10 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         color: {p['text_primary']};
         border: 1px solid {p['glass_border']};
         border-top: 1px solid {p['glass_specular']};
-        border-radius: 10px;
-        padding: 8px 14px;
-        font-size: 15px;
-        font-weight: 600;
+        border-radius: 9px;
+        padding: 7px 10px;
+        font-size: 14px;
+        font-weight: 400;
     }}
 
     QPushButton:hover {{
@@ -328,12 +299,12 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
 
     QPushButton#PrimaryButton {{
         background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {p['accent']}, stop:1 {p['accent_2']});
-        color: #FFFFFF;
+        color: {p['on_accent']};
         border: 1px solid rgba(255, 255, 255, 0.28);
         border-radius: 11px;
         padding: 9px 18px;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
     }}
 
     QPushButton#PrimaryButton:hover {{
@@ -342,7 +313,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
 
     QPushButton#ConnectButton {{
         background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {p['accent']}, stop:1 {p['accent_2']});
-        color: #FFFFFF;
+        color: {p['on_accent']};
         border: 1px solid rgba(255, 255, 255, 0.35);
         border-radius: 20px;
         padding: 12px 30px;
@@ -362,7 +333,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         border-radius: 10px;
         padding: 7px 14px;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
     }}
 
     QPushButton#DangerButton:hover {{
@@ -376,7 +347,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         border-radius: 9px;
         padding: 8px 14px;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
         color: {p['text_secondary']};
     }}
 
@@ -387,7 +358,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
     QPushButton#SegmentButton[selected="true"] {{
         background-color: {p['accent_soft']};
         color: {p['text_primary']};
-        font-weight: 600;
+        font-weight: 400;
         border: 1px solid {p['glass_specular']};
     }}
 
@@ -405,7 +376,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         border-radius: 9px;
         padding: 7px 10px;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
         selection-background-color: {p['accent']};
         selection-color: #FFFFFF;
         placeholder-text-color: {p['text_muted']};
@@ -428,7 +399,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
         border-radius: 12px;
         font-family: "SF Mono", "Cascadia Mono", "Consolas", "Courier New", monospace;
         font-size: 14px;
-        font-weight: 600;
+        font-weight: 400;
         line-height: 1.5;
         padding: 10px;
     }}
@@ -449,16 +420,16 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
     }}
 
     QTableWidget::item {{
-        padding: 10px 10px;
-        font-size: 15px;
-        font-weight: 600;
+        padding: 4px 10px;
+        font-size: 14px;
+        font-weight: 400;
         border-bottom: 1px solid {p['divider']};
     }}
 
     QHeaderView::section {{
         background-color: {p['input_bg']};
         color: {p['text_secondary']};
-        font-weight: 600;
+        font-weight: 400;
         font-size: 15px;
         border: none;
         border-bottom: 1px solid {p['divider']};
@@ -489,7 +460,7 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
     QCheckBox {{
         spacing: 8px;
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 400;
         color: {p['text_primary']};
     }}
 
@@ -546,6 +517,51 @@ def build_stylesheet(theme: ThemeName = ThemeName.OBSIDIAN, font_scale: float = 
 
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
         width: 0px;
+    }}
+
+    #VersionBadge {{
+        background-color: {p['subtle_bg']};
+        border: 1px solid {p['glass_border']};
+        border-radius: 6px; padding: 1px 7px;
+        font-size: 11px; font-weight: 500; color: {p['text_muted']};
+    }}
+    QPushButton#LangButton, QPushButton#ThemeButton {{
+        background-color: transparent; border: 1px solid transparent;
+        border-radius: 8px; padding: 6px 12px; text-align: left;
+        font-size: 13px; font-weight: 400; color: {p['text_muted']};
+    }}
+    QPushButton#LangButton:hover, QPushButton#ThemeButton:hover {{
+        background-color: {p['nav_hover']}; color: {p['text_secondary']};
+    }}
+    QFrame#SidebarDivider {{ background-color: {p['divider']}; max-height: 1px; border: none; }}
+    QLabel#PageSubtitle {{ font-size: 13px; font-weight: 400; color: {p['text_muted']}; }}
+    QLabel#StatusPill {{
+        background-color: {p['accent_soft']}; border: 1px solid {p['glass_border']};
+        border-radius: 14px; padding: 4px 12px;
+        font-size: 12px; font-weight: 500; color: {p['text_secondary']};
+    }}
+    QLabel#ProtocolCapsule {{
+        background-color: {p['accent_soft']}; border: 1px solid {p['glass_border']}; border-radius: 6px; padding: 2px 8px;
+        font-size: 11px; font-weight: 600; color: {p['accent']};
+    }}
+    QLabel#NodeFooter {{ font-size: 12px; font-weight: 400; color: {p['text_muted']}; }}
+    QTableWidget::item:selected {{
+        background-color: {p['accent_soft']};
+        color: {p['text_primary']};
+        border: none;
+    }}
+    QRadioButton {{ spacing: 4px; font-weight: 400; color: {p['text_secondary']}; }}
+    QRadioButton::indicator {{
+        width: 12px; height: 12px; border-radius: 7px;
+        border: 1.5px solid {p['input_border']}; background: {p['input_bg']};
+    }}
+    QRadioButton::indicator:checked {{
+        border: 1.5px solid {p['accent']}; background: {p['accent']};
+    }}
+    QPushButton#NavButton {{ font-weight: 500; }}
+    QPushButton#NavButton[active="true"] {{
+        border-left: 3px solid {p['accent']};
+        color: {p['accent']}; font-weight: 600;
     }}
     """
     if font_scale and abs(font_scale - 1.0) > 0.01:
