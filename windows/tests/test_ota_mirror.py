@@ -34,7 +34,7 @@ _spec.loader.exec_module(mod)
 IS_VPN = mod.REPO.endswith("jovqo-vpn")
 EXE = ("jovqo-vpn-windows-v9.9.9.exe" if IS_VPN
        else "jovqo-pc-doctor-windows-v9.9.9.exe")
-CURRENT = "4.2.6" if IS_VPN else "1.0.3"
+CURRENT = "4.2.7" if IS_VPN else "1.0.3"
 PAYLOAD = (b"JOVQO-OTA-MIRROR-" * 40_000)[:600_001]
 GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 WRONG_SHA = hashlib.sha256(b"tampered").hexdigest()
@@ -414,9 +414,9 @@ def test_bad_digest_refused_and_missing_digest_ok():
 def test_version():
     if IS_VPN:
         models = (ROOT / "core/models.py").read_text(encoding="utf-8")
-        assert 'APP_VERSION = "4.2.6"' in models
+        assert 'APP_VERSION = "4.2.7"' in models
         vinfo = (ROOT / "build/version_info.txt").read_text(encoding="utf-8")
-        assert "4.2.6" in vinfo and "(4, 2, 6, 0)" in vinfo
+        assert "4.2.7" in vinfo and "(4, 2, 7, 0)" in vinfo
         assert "4.2.3" not in vinfo
     else:
         app = (ROOT / "app.py").read_text(encoding="utf-8")

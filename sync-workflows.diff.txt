@@ -1,0 +1,70 @@
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -4,7 +4,7 @@
+ on:
+   push: {tags: ["v*"]}
+   workflow_dispatch:
+-    inputs: {tag: {description: "Existing tag, e.g. v4.2.6", required: true}}
++    inputs: {tag: {description: "Existing tag, e.g. v4.2.7", required: true}}
+ permissions: {contents: write}
+ jobs:
+   release:
+
+--- a/.github/workflows/build.yml
++++ /dev/null
+@@ -1,55 +0,0 @@
+-name: Build
+-
+-on:
+-  push:
+-    branches:
+-      - main
+-  workflow_dispatch:
+-
+-permissions:
+-  contents: read
+-
+-jobs:
+-  build-windows:
+-    name: Build Windows
+-    runs-on: windows-latest
+-    defaults:
+-      run:
+-        working-directory: windows
+-    steps:
+-      - name: Checkout
+-        uses: actions/checkout@v4
+-
+-      - name: Set up Python
+-        uses: actions/setup-python@v5
+-        with:
+-          python-version: "3.11"
+-          cache: pip
+-          cache-dependency-path: windows/requirements.txt
+-
+-      - name: Install dependencies
+-        run: |
+-          python -m pip install --upgrade pip
+-          pip install -r requirements.txt pyinstaller
+-
+-      # windows/README.md documents `pyinstaller build/Aviqo.spec`, but that
+-      # spec file is not currently committed to the repository. Use it when
+-      # present; otherwise package the documented entry point main.py
+-      # directly (with the committed assets/ icon and resources).
+-      # Note: the sing-box / wintun kernel binaries in windows/bin/ are
+-      # gitignored and distributed via Releases, so they are not bundled here.
+-      - name: Build with PyInstaller
+-        shell: pwsh
+-        run: |
+-          if (Test-Path build/Aviqo.spec) {
+-            pyinstaller build/Aviqo.spec --clean --noconfirm
+-          } else {
+-            pyinstaller --clean --noconfirm --name JOVQO --windowed --icon assets/aviqo.ico --add-data "assets;assets" main.py
+-          }
+-
+-      - name: Upload artifact
+-        uses: actions/upload-artifact@v4
+-        with:
+-          name: jovqo-windows
+-          path: windows/dist/
+-          if-no-files-found: error
