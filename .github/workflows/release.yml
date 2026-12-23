@@ -4,7 +4,7 @@ name: Release (OTA)
 on:
   push: {tags: ["v*"]}
   workflow_dispatch:
-    inputs: {tag: {description: "Existing tag, e.g. v4.2.9", required: true}}
+    inputs: {tag: {description: "Existing tag, e.g. v4.3.0", required: true}}
 permissions: {contents: write}
 jobs:
   release:
