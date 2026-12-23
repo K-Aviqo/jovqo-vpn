@@ -1,0 +1,13 @@
+Only in .github/workflows: build.yml
+diff -ru '--exclude=sync-import.yml' .github/workflows/release.yml /tmp/unzip/.github/workflows/release.yml
+--- .github/workflows/release.yml	2026-12-23 07:17:48.905799236 +0000
++++ /tmp/unzip/.github/workflows/release.yml	2026-12-23 07:10:50.000000000 +0000
+@@ -4,7 +4,7 @@
+ on:
+   push: {tags: ["v*"]}
+   workflow_dispatch:
+-    inputs: {tag: {description: "Existing tag, e.g. v4.2.5", required: true}}
++    inputs: {tag: {description: "Existing tag, e.g. v4.2.6", required: true}}
+ permissions: {contents: write}
+ jobs:
+   release:

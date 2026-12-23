@@ -34,7 +34,7 @@ _spec.loader.exec_module(mod)
 IS_VPN = mod.REPO.endswith("jovqo-vpn")
 EXE = ("jovqo-vpn-windows-v9.9.9.exe" if IS_VPN
        else "jovqo-pc-doctor-windows-v9.9.9.exe")
-CURRENT = "4.2.5" if IS_VPN else "1.0.3"
+CURRENT = "4.2.6" if IS_VPN else "1.0.3"
 PAYLOAD = (b"JOVQO-OTA-MIRROR-" * 40_000)[:600_001]
 GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 WRONG_SHA = hashlib.sha256(b"tampered").hexdigest()
@@ -414,15 +414,37 @@ def test_bad_digest_refused_and_missing_digest_ok():
 def test_version():
     if IS_VPN:
         models = (ROOT / "core/models.py").read_text(encoding="utf-8")
-        assert 'APP_VERSION = "4.2.5"' in models
+        assert 'APP_VERSION = "4.2.6"' in models
         vinfo = (ROOT / "build/version_info.txt").read_text(encoding="utf-8")
-        assert "4.2.5" in vinfo and "(4, 2, 5, 0)" in vinfo
+        assert "4.2.6" in vinfo and "(4, 2, 6, 0)" in vinfo
         assert "4.2.3" not in vinfo
     else:
         app = (ROOT / "app.py").read_text(encoding="utf-8")
         assert 'VERSION = "1.0.3"' in app
         html = (ROOT / "static/index.html").read_text(encoding="utf-8")
         assert 'id="ver">1.0.3<' in html
+
+
+
+
+def test_progress_dialog_nonblocking_strong_ref():
+    """进度弹窗回归：确认+进度同一非阻塞弹窗、强引用、内嵌进度条。
+
+    根因（LIU 实机看不到进度条）：旧版确认框 QMessageBox.exec() 模态阻塞，
+    没点中「立即更新」下载不开始、进度窗永不创建。修复后禁止 OTA 路径
+    再出现 exec() 确认框。
+    """
+    if not IS_VPN:
+        return
+    mw = (ROOT / "ui/main_window.py").read_text(encoding="utf-8")
+    ota_section = mw[mw.index("def _on_ota_check_done_ui"):mw.index("def _toggle_connection")]
+    assert "box.exec()" not in ota_section, "OTA 确认禁止模态 exec()"
+    assert "self._ota_dialog = dlg" in ota_section, "弹窗必须强引用"
+    assert "self._ota_thread = threading.Thread" in ota_section, "线程必须强引用"
+    assert "start_downloading" in ota_section, "同一弹窗切下载态"
+    assert "_ota_inline_bar" in mw, "关于页内嵌进度条双保险"
+    assert "WindowStaysOnTopHint" in mw and "WA_DeleteOnClose" in mw
+    assert "show_front" in ota_section
 
 
 if __name__ == "__main__":

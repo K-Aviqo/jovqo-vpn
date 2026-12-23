@@ -227,17 +227,31 @@ class _OtaProgressDialog(QDialog):
     已下载/总大小 + 速度 + 剩余时间 + 取消/后台下载；保留温馨提示（仅 VPN）。
     点窗口关闭 = 转后台下载，不中断更新；真正结束由主窗口 allow_close 后关闭。"""
 
-    def __init__(self, parent, tr, version: str, on_cancel, on_background):
+    def __init__(self, parent, tr, version: str, on_cancel, on_background,
+                 on_confirm=None, notes: str = ""):
         super().__init__(parent)
         self._allow_close = False
+        self._confirm_mode = on_confirm is not None
         self.setWindowTitle(tr("软件更新"))
+        # 非阻塞 + 强引用（主窗口 self._ota_dialog 持有）+ 置顶，避免弹窗
+        # 被主窗口盖住/局部变量回收导致「看不到进度条」（Gemini 建议）
         self.setModal(False)
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         self.setMinimumWidth(440)
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
-        title = QLabel(tr(f"正在更新到 v{version}"))
+        title = QLabel(tr(f"发现新版本 v{version}" if self._confirm_mode
+                          else f"正在更新到 v{version}"))
+        self.title_lbl = title
         title.setStyleSheet("font-size:16px;font-weight:700;")
         lay.addWidget(title)
+        self.notes_lbl = QLabel(notes)
+        self.notes_lbl.setObjectName("SecondaryText")
+        self.notes_lbl.setWordWrap(True)
+        self.notes_lbl.setVisible(bool(notes))
+        lay.addWidget(self.notes_lbl)
         self.steps_lbl = QLabel("")
         self.steps_lbl.setObjectName("SecondaryText")
         self.steps_lbl.setWordWrap(True)
@@ -270,16 +284,44 @@ class _OtaProgressDialog(QDialog):
         lay.addWidget(tip)
         row = QHBoxLayout()
         row.addStretch(1)
+        self.confirm_btn = QPushButton(tr("立即更新"))
+        self.confirm_btn.setDefault(True)
+        self.confirm_btn.setAutoDefault(True)
+        if on_confirm is not None:
+            self.confirm_btn.clicked.connect(on_confirm)
+        self.confirm_btn.setVisible(self._confirm_mode)
+        row.addWidget(self.confirm_btn)
         self.background_btn = QPushButton(tr("后台下载"))
         self.background_btn.clicked.connect(on_background)
+        self.background_btn.setVisible(not self._confirm_mode)
         row.addWidget(self.background_btn)
         self.cancel_btn = QPushButton(tr("取消更新"))
         self.cancel_btn.clicked.connect(on_cancel)
         row.addWidget(self.cancel_btn)
         lay.addLayout(row)
 
+    def start_downloading(self, tr, version: str) -> None:
+        """同一弹窗从确认态切到下载态：进度条从 0% 立即可见，不新建窗口。"""
+        self._confirm_mode = False
+        self.title_lbl.setText(tr(f"正在更新到 v{version}"))
+        self.notes_lbl.setVisible(False)
+        self.confirm_btn.setVisible(False)
+        self.background_btn.setVisible(True)
+        self.cancel_btn.setEnabled(True)
+        self.percent_lbl.setText("0%")
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        self.show_front()
+
+    def show_front(self) -> None:
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if self._confirm_mode:
+            self.confirm_btn.setFocus()
+
     def closeEvent(self, event):  # noqa: N802
-        if self._allow_close:
+        if self._allow_close or self._confirm_mode:
             event.accept()
         else:
             self.hide()  # 关闭窗口只转后台，下载继续；状态栏仍报进度
@@ -371,7 +413,10 @@ class MainWindow(QMainWindow):
         self._tun_active = False
         self._tun_tracker = TunCounterTracker()
         self._ota_busy = False
-        self._ota_dialog = None        # OTA 进度弹窗（_OtaProgressDialog）
+        self._ota_dialog = None        # OTA 弹窗强引用（确认+进度同一窗，防 GC）
+        self._ota_thread = None        # OTA 工作线程强引用
+        self._ota_pending_info = None  # 待确认的 UpdateInfo 强引用
+        self._ota_last_progress_ts = 0.0  # 进度 UI 节流时间戳
         self._ota_cancel_event = None  # 置位即取消下载（threading.Event）
         self._ota_last_event = None    # 最近一帧进度事件，后台时状态栏用
 
@@ -1616,6 +1661,15 @@ class MainWindow(QMainWindow):
         ota_row.addWidget(self._ota_status_lbl, 1)
         ota_row.addWidget(self._ota_check_btn)
         ac.addLayout(ota_row)
+        # 关于页内嵌进度条：弹窗被盖住/转后台时，这里也看得见进度（双保险）
+        self._ota_inline_bar = QProgressBar()
+        self._ota_inline_bar.setRange(0, 1000)
+        self._ota_inline_bar.setValue(0)
+        self._ota_inline_bar.setTextVisible(True)
+        self._ota_inline_bar.setFormat("%p%")
+        self._ota_inline_bar.setFixedHeight(14)
+        self._ota_inline_bar.setVisible(False)
+        ac.addWidget(self._ota_inline_bar)
         layout.addWidget(about_card)
 
         layout.addStretch(1)
@@ -2450,8 +2504,7 @@ class MainWindow(QMainWindow):
         if self._ota_busy:
             dlg = getattr(self, "_ota_dialog", None)
             if dlg is not None and not dlg.isVisible():
-                dlg.show()
-                dlg.raise_()
+                dlg.show_front()
             return
         self._ota_busy = True
         if manual and hasattr(self, "_ota_check_btn"):
@@ -2467,7 +2520,9 @@ class MainWindow(QMainWindow):
                 result = {"status": "error", "detail": type(exc).__name__}
             self._signals.ota_check_done.emit(result, manual)
 
-        threading.Thread(target=worker, daemon=True, name="ota-check").start()
+        self._ota_thread = threading.Thread(
+            target=worker, daemon=True, name="ota-check")
+        self._ota_thread.start()
 
     def _on_ota_check_done_ui(self, result: dict, manual: bool) -> None:
         self._ota_busy = False
@@ -2483,30 +2538,24 @@ class MainWindow(QMainWindow):
                 if self._lang == "en":
                     _i18n_retranslate(self, "en")
                 return
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Information)
-            box.setWindowTitle("软件更新")
+            # 非阻塞确认：与进度条同一弹窗、强引用持有，不用 exec() 模态框。
+            # 点「立即更新」后同一窗口切到下载态，进度条 0% 立即可见。
             notes = (info.notes or "").strip()
-            box.setText(
-                f"发现新版本 v{info.version}（当前 v{APP_VERSION}）。\n\n"
-                + (f"更新说明：\n{notes}\n\n" if notes else "")
-                + "⚠ 温馨提示：JOVQO VPN 是一款纯净的网络工具，不附带任何服务器资源。"
-                  "请根据您的需要自行配置代理服务，并请遵守当地法律法规。\n"
-                  "更新前请确认已阅读上方提示。\n\n"
-                + "确认后将下载更新包并校验 SHA-256，校验通过才备份当前版本并替换，"
-                  "替换失败自动回滚。更新期间将断开连接并重启软件。\n"
-                  "更新包已通过 SHA-256 校验，系统若弹出 SmartScreen 提示请选择「仍要运行」。"
-            )
-            update_btn = box.addButton("立即更新", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-            box.setDefaultButton(update_btn)
-            box.exec()
-            if box.clickedButton() is update_btn:
-                self._apply_update(info)
-            else:
-                # 取消 = 不下载、不动任何文件
-                self._log_store.append("OTA：用户取消更新，未下载。", source="CLIENT", level="INFO")
-                self._ota_status_lbl.setText("软件更新：已取消，未下载")
+            detail = (
+                f"当前 v{APP_VERSION}。\n"
+                + (f"更新说明：{notes}\n" if notes else "")
+                + "确认后下载并校验 SHA-256，通过才备份替换，失败自动回滚。\n"
+                  "更新前请确认已阅读下方温馨提示。")
+            self._ota_pending_info = info
+            dlg = _OtaProgressDialog(
+                self, self._ota_tr, info.version,
+                on_cancel=self._on_ota_confirm_cancelled,
+                on_background=lambda: dlg.hide(),
+                on_confirm=self._on_ota_confirm_clicked,
+                notes=detail)
+            self._ota_dialog = dlg  # 强引用，防局部变量回收
+            self._center_ota_dialog(dlg)
+            dlg.show_front()
             if self._lang == "en":
                 _i18n_retranslate(self, "en")
             return
@@ -2534,12 +2583,38 @@ class MainWindow(QMainWindow):
     def _ota_tr(self, text: str) -> str:
         return _i18n_translate(text, getattr(self, "_lang", "zh"))
 
+    def _center_ota_dialog(self, dlg) -> None:
+        try:
+            geo = self.frameGeometry()
+            dlg.adjustSize()
+            dlg.move(geo.center().x() - dlg.width() // 2,
+                     geo.center().y() - dlg.height() // 2)
+        except Exception:
+            pass
+
+    def _on_ota_confirm_cancelled(self) -> None:
+        self._ota_pending_info = None
+        self._close_ota_dialog()
+        self._log_store.append("OTA：用户取消更新，未下载。", source="CLIENT", level="INFO")
+        self._ota_status_lbl.setText("软件更新：已取消，未下载")
+        if self._lang == "en":
+            _i18n_retranslate(self, "en")
+
+    def _on_ota_confirm_clicked(self) -> None:
+        info = self._ota_pending_info
+        if info is None:
+            return
+        self._ota_pending_info = None
+        self._apply_update(info)
+
     def _apply_update(self, info: UpdateInfo) -> None:
         if not getattr(sys, "frozen", False):
+            self._close_ota_dialog()
             QMessageBox.warning(self, "软件更新", "开发模式下不执行 OTA 替换，请使用打包版。")
             return
         current_exe = Path(sys.executable)
         if not os.access(current_exe.parent, os.W_OK):
+            self._close_ota_dialog()
             QMessageBox.warning(self, "软件更新", "软件目录不可写，无法备份与替换。请以管理员身份运行或手动下载新版。")
             return
         dest_dir = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "JOVQO" / "update"
@@ -2550,14 +2625,26 @@ class MainWindow(QMainWindow):
         self._ota_status_lbl.setText(f"软件更新：正在下载 v{info.version} 并校验 SHA-256…")
         if self._lang == "en":
             _i18n_retranslate(self, "en")
-        dlg = _OtaProgressDialog(
-            self, self._ota_tr, info.version,
-            on_cancel=self._on_ota_cancel_clicked,
-            on_background=lambda: dlg.hide())
-        self._ota_dialog = dlg
-        dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
+        dlg = getattr(self, "_ota_dialog", None)
+        if dlg is None:
+            dlg = _OtaProgressDialog(
+                self, self._ota_tr, info.version,
+                on_cancel=self._on_ota_cancel_clicked,
+                on_background=lambda: dlg.hide())
+            self._ota_dialog = dlg  # 强引用
+            self._center_ota_dialog(dlg)
+        else:
+            # 确认态弹窗的取消按钮改绑下载取消
+            try:
+                dlg.cancel_btn.clicked.disconnect()
+            except Exception:
+                pass
+            dlg.cancel_btn.clicked.connect(self._on_ota_cancel_clicked)
+        dlg.start_downloading(self._ota_tr, info.version)
+        if hasattr(self, "_ota_inline_bar"):
+            self._ota_inline_bar.setRange(0, 1000)
+            self._ota_inline_bar.setValue(0)
+            self._ota_inline_bar.setVisible(True)
         cancel_event = self._ota_cancel_event
 
         def worker() -> None:
@@ -2571,7 +2658,9 @@ class MainWindow(QMainWindow):
                           "detail": type(exc).__name__}
             self._signals.ota_apply_done.emit(result)
 
-        threading.Thread(target=worker, daemon=True, name="ota-apply").start()
+        self._ota_thread = threading.Thread(
+            target=worker, daemon=True, name="ota-apply")
+        self._ota_thread.start()
 
     def _on_ota_cancel_clicked(self) -> None:
         ev = getattr(self, "_ota_cancel_event", None)
@@ -2588,6 +2677,12 @@ class MainWindow(QMainWindow):
             return
         self._ota_last_event = event
         stage = str(event.get("stage") or "")
+        # 节流：下载中最多每 100ms 刷一次 UI，阶段变化/终态不丢帧，
+        # 避免每 chunk 信号+重译把 GUI 线程堵住导致进度窗像没反应
+        now = time.monotonic()
+        if stage == "downloading" and now - self._ota_last_progress_ts < 0.1:
+            return
+        self._ota_last_progress_ts = now
         percent = event.get("percent")
         downloaded = int(event.get("downloaded") or 0)
         total = int(event.get("total") or 0)
@@ -2599,6 +2694,13 @@ class MainWindow(QMainWindow):
             self._ota_status_lbl.setText(f"软件更新：{stage_zh} {pct_txt}")
             if self._lang == "en":
                 _i18n_retranslate(self, "en")
+        if hasattr(self, "_ota_inline_bar"):
+            self._ota_inline_bar.setVisible(True)
+            if isinstance(percent, (int, float)):
+                self._ota_inline_bar.setRange(0, 1000)
+                self._ota_inline_bar.setValue(int(percent * 10))
+            else:
+                self._ota_inline_bar.setRange(0, 0)
         dlg = getattr(self, "_ota_dialog", None)
         if dlg is None:
             return
