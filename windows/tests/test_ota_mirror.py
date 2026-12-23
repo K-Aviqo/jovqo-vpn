@@ -40,7 +40,7 @@ _spec.loader.exec_module(mod)
 IS_VPN = mod.REPO.endswith("jovqo-vpn")
 EXE = ("jovqo-vpn-windows-v9.9.9.exe" if IS_VPN
        else "jovqo-pc-doctor-windows-v9.9.9.exe")
-CURRENT = "4.3.0" if IS_VPN else "1.0.6"
+CURRENT = "4.3.1" if IS_VPN else "1.0.6"
 PAYLOAD = (b"JOVQO-OTA-MIRROR-" * 40_000)[:600_001]
 GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 WRONG_SHA = hashlib.sha256(b"tampered").hexdigest()
@@ -637,13 +637,13 @@ def test_version():
     assert manifest == {"version": CURRENT}, manifest
     if IS_VPN:
         models = (ROOT / "core/models.py").read_text(encoding="utf-8")
-        assert 'APP_VERSION = "4.3.0"' in models
+        assert 'APP_VERSION = "4.3.1"' in models
         vinfo = (ROOT / "build/version_info.txt").read_text(encoding="utf-8")
-        assert "4.3.0" in vinfo and "(4, 3, 0, 0)" in vinfo
-        assert "4.2.9" not in vinfo
+        assert "4.3.1" in vinfo and "(4, 3, 1, 0)" in vinfo
+        assert "4.3.0" not in vinfo
         yml = (ROOT.parent / ".github/workflows/release.yml").read_text(
             encoding="utf-8")
-        assert "v4.3.0" in yml and "4.2.9" not in yml
+        assert "v4.3.1" in yml and "4.3.0" not in yml
     else:
         app = (ROOT / "app.py").read_text(encoding="utf-8")
         assert 'VERSION = "1.0.3"' in app
@@ -673,6 +673,18 @@ def test_progress_dialog_nonblocking_strong_ref():
     assert "show_front" in ota_section
 
 
+
+def test_ota_force_exit_regression():
+    """OTA scheduled 后必须强制退出（4.2.6 实机 updater 三次超时卡死）。"""
+    if not IS_VPN:
+        return
+    src = (ROOT / "ui/main_window.py").read_text(encoding="utf-8")
+    assert "_force_exit_for_ota" in src
+    assert "QTimer.singleShot(600, self._force_exit_for_ota)" in src
+    assert "os._exit(0)" in src
+    assert "t.join(timeout=8)" in src
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
@@ -680,3 +692,4 @@ if __name__ == "__main__":
         fn()
         print("PASS", name)
     print(f"ALL PASS ({len(tests)} tests)")
+

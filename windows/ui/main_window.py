@@ -2811,7 +2811,7 @@ class MainWindow(QMainWindow):
             self._ota_status_lbl.setText("软件更新：校验通过，正在重启完成更新…")
             if self._lang == "en":
                 _i18n_retranslate(self, "en")
-            QTimer.singleShot(600, self.request_safe_quit)
+            QTimer.singleShot(600, self._force_exit_for_ota)
             return
         self._close_ota_dialog()
         if status == "cancelled":
@@ -4261,6 +4261,32 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.quit()
+
+    def _force_exit_for_ota(self) -> None:
+        """OTA 替换脚本已启动后强制退出：清理限时执行，超时也必须退出，
+        否则 updater 等不到进程结束、更新永远完不成（4.2.6 实机卡死）。
+        清理（停核心/解除 KillSwitch/关系统代理）在子线程跑、最多等 8 秒；
+        随后 quit Qt，并用定时器 os._exit 兜底，模态弹窗/残留线程都拦不住。"""
+        self._force_quit = True
+        try:
+            if self._tray is not None:
+                self._tray.hide()
+        except Exception:
+            pass
+        t = threading.Thread(target=self._ota_shutdown_quiet, daemon=True,
+                             name="ota-shutdown")
+        t.start()
+        t.join(timeout=8)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+        threading.Timer(2.0, lambda: os._exit(0)).start()
+
+    def _ota_shutdown_quiet(self) -> None:
+        try:
+            self.shutdown()
+        except Exception:
+            pass
 
     def _center_on_screen(self) -> None:
         screen = QApplication.primaryScreen()
