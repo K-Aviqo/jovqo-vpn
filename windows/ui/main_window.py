@@ -2476,8 +2476,13 @@ class MainWindow(QMainWindow):
         status = str(result.get("status") or "error")
         if status == "update":
             info = UpdateInfo(**result["update"])
-            self._ota_status_lbl.setText(f"软件更新：发现新版本 v{info.version}")
+            self._ota_status_lbl.setText(f"软件更新：发现新版本 v{info.version}，请点「检查更新」升级")
             self._log_store.append(f"OTA：发现新版本 v{info.version}，等待用户确认。", source="CLIENT", level="INFO")
+            if not manual:
+                # 自动检查不弹模态框，避免顺手关掉被误判为取消；只在关于页提示
+                if self._lang == "en":
+                    _i18n_retranslate(self, "en")
+                return
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Information)
             box.setWindowTitle("软件更新")
@@ -2494,6 +2499,7 @@ class MainWindow(QMainWindow):
             )
             update_btn = box.addButton("立即更新", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(update_btn)
             box.exec()
             if box.clickedButton() is update_btn:
                 self._apply_update(info)
@@ -2551,6 +2557,7 @@ class MainWindow(QMainWindow):
         self._ota_dialog = dlg
         dlg.show()
         dlg.raise_()
+        dlg.activateWindow()
         cancel_event = self._ota_cancel_event
 
         def worker() -> None:
