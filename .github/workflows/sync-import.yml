@@ -14,7 +14,7 @@ jobs:
       - name: Unpack sync zip over repo
         env:
           ZIP: jovqo-vpn-sync.zip
-          VER: v4.3.0
+          VER: v4.3.1
         run: |
           set -e
           ls -la "$ZIP"
