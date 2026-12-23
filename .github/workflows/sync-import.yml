@@ -1,5 +1,8 @@
 name: sync-import
 on:
+  push:
+    branches: [main]
+    paths: ['jovqo-vpn-sync.zip']
   workflow_dispatch:
 permissions:
   contents: write
@@ -8,22 +11,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Flatten nested jovqo-vpn directory to repo root
+      - name: Unpack sync zip over repo
+        env:
+          ZIP: jovqo-vpn-sync.zip
+          VER: v4.2.9
         run: |
           set -e
-          ls -la
-          ls -la jovqo-vpn
-          rm -rf /tmp/flat && mkdir -p /tmp/flat
-          rsync -a jovqo-vpn/ /tmp/flat/
-          if [ -d /tmp/flat/.github/workflows ]; then diff -r -x sync-import.yml .github/workflows /tmp/flat/.github/workflows > .sync-workflow-diff.txt || true; fi
-          rm -rf jovqo-vpn
-          rsync -a --delete --exclude='.git/' --exclude='.github/workflows/' --exclude='.sync-workflow-diff.txt' /tmp/flat/ ./
+          ls -la "$ZIP"
+          rm -rf /tmp/sync && mkdir -p /tmp/sync
+          unzip -o "$ZIP" -d /tmp/sync
+          SRC=/tmp/sync
+          if [ ! -f /tmp/sync/ota.json ] && [ -f /tmp/sync/jovqo-vpn/ota.json ]; then SRC=/tmp/sync/jovqo-vpn; fi
+          echo "SRC=$SRC"
+          find "$SRC" -maxdepth 2 | head -100
+          WF="$SRC/.github/workflows"
+          if [ ! -d "$WF" ] && [ -d /tmp/sync/.github/workflows ]; then WF=/tmp/sync/.github/workflows; fi
+          if [ -d "$WF" ]; then diff -r -x sync-import.yml .github/workflows "$WF" > .sync-workflow-diff.txt || true; else : > .sync-workflow-diff.txt; fi
+          rsync -a --delete --exclude='.git/' --exclude='.github/workflows/' --exclude="$ZIP" --exclude='.sync-workflow-diff.txt' "$SRC"/ ./
+          rm -f "$ZIP"
           find . -path ./.git -prune -o -name '*.sh' -type f -exec chmod +x {} +
-          ls -la
-          cat ota.json || true
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           git status --short
-          git commit -m 'sync: flatten v4.2.9 source to repo root (R2 OTA)' || { echo 'nothing to commit'; exit 0; }
+          git commit -m "sync: import $VER source (R2 OTA)" || { echo 'nothing to commit'; exit 0; }
           git push
