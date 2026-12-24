@@ -953,6 +953,7 @@ class MainWindow(QMainWindow):
         self._nodes_table.verticalHeader().setDefaultSectionSize(56)
         self._nodes_table.setColumnWidth(0, 96)
         self._nodes_table.setColumnWidth(2, 112)
+        self._nodes_table.setColumnWidth(3, 104)
         self._nodes_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._nodes_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._nodes_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -963,7 +964,7 @@ class MainWindow(QMainWindow):
         self._nodes_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._nodes_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self._nodes_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self._nodes_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self._nodes_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         self._nodes_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._nodes_table.cellDoubleClicked.connect(self._on_node_double_clicked)
         layout.addWidget(self._nodes_table, 1)
@@ -1870,7 +1871,7 @@ class MainWindow(QMainWindow):
                 pal = get_palette(self._settings.get_theme())
                 btn.setIcon(make_sidebar_icon(
                     kinds[i], active=(i == index),
-                    color=pal["accent"] if i == index else pal["text_muted"]))
+                    color=pal["sidebar_accent"] if i == index else pal["sidebar_muted"]))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
@@ -1926,11 +1927,11 @@ class MainWindow(QMainWindow):
             if i < len(kinds):
                 btn.setIcon(make_sidebar_icon(
                     kinds[i], active=(i == cur),
-                    color=pal["accent"] if i == cur else pal["text_muted"]))
+                    color=pal["sidebar_accent"] if i == cur else pal["sidebar_muted"]))
         if hasattr(self, "_lang_btn"):
-            self._lang_btn.setIcon(make_sidebar_icon("globe", active=False, color=pal["text_muted"]))
+            self._lang_btn.setIcon(make_sidebar_icon("globe", active=False, color=pal["sidebar_muted"]))
         if hasattr(self, "_theme_btn"):
-            self._theme_btn.setIcon(make_sidebar_icon("theme", active=False, color=pal["text_muted"]))
+            self._theme_btn.setIcon(make_sidebar_icon("theme", active=False, color=pal["sidebar_muted"]))
 
     def _toggle_language(self) -> None:
         """中/EN 界面语言切换（默认中文，选择持久化到本地配置）。"""
@@ -2166,6 +2167,15 @@ class MainWindow(QMainWindow):
             or keyword in sub_names.get(n.subscription_id, "").lower()
         ]
 
+        # 先清掉旧的单元格控件，否则刷新/改列宽后旧胶囊、旧延迟标签会残影叠加
+        for _r in range(self._nodes_table.rowCount()):
+            for _c in (0, 2, 3):
+                _w = self._nodes_table.cellWidget(_r, _c)
+                if _w is not None:
+                    self._nodes_table.removeCellWidget(_r, _c)
+                    _w.hide()
+                    _w.setParent(None)
+                    _w.deleteLater()
         self._nodes_table.setRowCount(len(self._visible_nodes))
         self._placeholder_banner.setVisible(any(n.is_placeholder() for n in self._nodes))
 
@@ -2194,21 +2204,21 @@ class MainWindow(QMainWindow):
             capsule.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._nodes_table.setItem(row, 2, QTableWidgetItem(""))
             self._nodes_table.setCellWidget(row, 2, capsule)
-            # 延迟彩点
+            # 延迟彩点（用标签富文本，选中行也不会被 selection-color 覆盖成黑/白）
             lat = self._latencies.get(node.id)
+            lat_lbl = QLabel()
+            lat_lbl.setObjectName("LatencyLabel")
             if lat is None:
-                lat_item = QTableWidgetItem("○ 未测试")
-                lat_item.setForeground(QColor(pal["text_muted"]))
+                lat_lbl.setText(f'<span style="color:{pal["text_muted"]}">○</span> 未测试')
             elif lat.ok and lat.latency_ms is not None:
-                lat_item = QTableWidgetItem(f"● {lat.latency_ms} ms")
-                lat_item.setForeground(QColor(
-                    pal["green"] if lat.latency_ms < 120
-                    else pal["amber"] if lat.latency_ms < 280 else pal["red"]))
+                dot = (pal["green"] if lat.latency_ms < 120
+                       else pal["amber"] if lat.latency_ms < 280 else pal["red"])
+                lat_lbl.setText(f'<span style="color:{dot}">●</span> {lat.latency_ms} ms')
             else:
-                lat_item = QTableWidgetItem("● 失败")
-                lat_item.setToolTip(lat.error)
-                lat_item.setForeground(QColor(pal["red"]))
-            self._nodes_table.setItem(row, 3, lat_item)
+                lat_lbl.setText(f'<span style="color:{pal["red"]}">●</span> 失败')
+                lat_lbl.setToolTip(lat.error)
+            self._nodes_table.setItem(row, 3, QTableWidgetItem(""))
+            self._nodes_table.setCellWidget(row, 3, lat_lbl)
             # 来源
             origin = sub_names.get(node.subscription_id, "手动")
             pool_tag = " · ★ 池" if node.id in pool_ids else ""

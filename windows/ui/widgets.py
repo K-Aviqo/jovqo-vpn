@@ -459,7 +459,7 @@ def make_sidebar_icon(kind: str, active: bool = True, color: str | None = None) 
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(scale, scale)
 
-    # v4.3.1：单色线性图标，颜色随主题（active=强调色，未选中=次级灰）
+    # v4.3.2：单色线性图标，颜色随主题（active=强调色，未选中=次级灰）
     base = QColor(color or ("#1D4ED8" if active else "#64748B"))
     grad = QLinearGradient(2, 2, 22, 22)
     grad.setColorAt(0.0, base)

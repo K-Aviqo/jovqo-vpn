@@ -1,8 +1,9 @@
-"""JOVQO VPN 设计系统（v4.3.1 可切换主题）。
+"""JOVQO VPN 设计系统（v4.3.2 可切换主题，与官网配色统一）。
 
-- 浅色高级（默认）：暖米白 + 石墨字 + 单一深蓝强调
+- 浅色高级（默认）：暖白内容区 #F7F8F7 + 深墨侧栏 #161A18 + 松青 #0F766E 点缀
+  （青绿只在主按钮/选中淡底 #EEF6F4/协议胶囊/延迟彩点，不大面积填充）
 - 石板灰 · 紫点缀：灰阶为主，紫只在主按钮/选中/当前标签
-- 深色高级：深海军蓝炭黑 + 青绿强调
+- 深色高级：中性炭灰（不偏蓝）+ 青绿点缀，选中行淡底
 三级文字灰阶、取消全局粗体；100% 系统字体，不加载远程字体。
 """
 
@@ -20,50 +21,65 @@ def _check_icon_url() -> str:
 
 
 THEME_PALETTES: dict[ThemeName, dict[str, str]] = {
-    # A 浅色高级中性（默认）
+    # A 浅色高级（默认，与官网示意图同配色）：深墨侧栏 + 暖白内容 + 松青点缀
     ThemeName.PORCELAIN: {
         "is_dark": "0",
-        "window_grad": "#FAF9F6",
-        "sidebar_bg": "#F3F1EC",
+        "window_grad": "#F7F8F7",
+        "sidebar_bg": "#161A18",
+        "sidebar_text": "#EEF2F0", "sidebar_secondary": "#A7B3AD",
+        "sidebar_muted": "#8B968F", "sidebar_hover": "#202623",
+        "sidebar_active_bg": "#262D2A", "sidebar_accent": "#5EC4B8",
+        "sidebar_border": "#2A312E", "sidebar_card_bg": "#1A1F1D",
         "glass_top": "#FFFFFF", "glass_bot": "#FFFFFF",
-        "glass_border": "#E5E1D8", "glass_specular": "#FFFFFF",
-        "subtle_bg": "#F1EEE7",
-        "text_primary": "#1C2321", "text_secondary": "#4B5563", "text_muted": "#7A828E",
-        "accent": "#1D4ED8", "accent_2": "#1D4ED8", "on_accent": "#FFFFFF",
-        "accent_soft": "#E3EBFB",
-        "green": "#15803D", "red": "#DC2626", "amber": "#B45309",
-        "input_bg": "#FFFFFF", "input_border": "#D8D3C8", "code_bg": "#F7F5F0",
-        "nav_hover": "#EBE7DD", "divider": "#E5E1D8",
+        "glass_border": "#E1E6E2", "glass_specular": "#FFFFFF",
+        "subtle_bg": "#EEF1EF",
+        "text_primary": "#161A18", "text_secondary": "#4C5651", "text_muted": "#7C8781",
+        "accent": "#0F766E", "accent_2": "#0B5A54", "on_accent": "#FFFFFF",
+        "accent_soft": "#EEF6F4",
+        "capsule_bg": "#E6F2F0", "capsule_text": "#0B5A54",
+        "green": "#16A34A", "red": "#B91C1C", "amber": "#D97706",
+        "input_bg": "#FFFFFF", "input_border": "#C4CDC8", "code_bg": "#FBFCFB",
+        "nav_hover": "#EEF1EF", "divider": "#E1E6E2",
     },
-    # C 石板灰 + 少量紫点缀
+    # C 石板灰 + 少量紫点缀（浅色侧栏，维持原样）
     ThemeName.MIDNIGHT: {
         "is_dark": "0",
         "window_grad": "#F8FAFC",
         "sidebar_bg": "#F1F5F9",
+        "sidebar_text": "#0F172A", "sidebar_secondary": "#475569",
+        "sidebar_muted": "#64748B", "sidebar_hover": "#E8EEF5",
+        "sidebar_active_bg": "#EDE9FE", "sidebar_accent": "#6D28D9",
+        "sidebar_border": "#E2E8F0", "sidebar_card_bg": "#FFFFFF",
         "glass_top": "#FFFFFF", "glass_bot": "#FFFFFF",
         "glass_border": "#E2E8F0", "glass_specular": "#FFFFFF",
         "subtle_bg": "#F1F5F9",
         "text_primary": "#0F172A", "text_secondary": "#475569", "text_muted": "#64748B",
         "accent": "#6D28D9", "accent_2": "#6D28D9", "on_accent": "#FFFFFF",
         "accent_soft": "#EDE9FE",
+        "capsule_bg": "#EDE9FE", "capsule_text": "#6D28D9",
         "green": "#15803D", "red": "#DC2626", "amber": "#B45309",
         "input_bg": "#FFFFFF", "input_border": "#CBD5E1", "code_bg": "#F8FAFC",
         "nav_hover": "#E8EEF5", "divider": "#E2E8F0",
     },
-    # B 深色高级
+    # B 深色高级：中性炭灰（不偏蓝）+ 青绿点缀，选中行淡底不填满绿
     ThemeName.OBSIDIAN: {
         "is_dark": "1",
-        "window_grad": "#0E1622",
-        "sidebar_bg": "#0B1220",
-        "glass_top": "#16202F", "glass_bot": "#131C29",
-        "glass_border": "#26344A", "glass_specular": "#26344A",
-        "subtle_bg": "#1A2637",
-        "text_primary": "#F2F5F9", "text_secondary": "#B6C2D2", "text_muted": "#8296AC",
-        "accent": "#14B8A6", "accent_2": "#14B8A6", "on_accent": "#04211D",
-        "accent_soft": "#123B3A",
+        "window_grad": "#171918",
+        "sidebar_bg": "#101211",
+        "sidebar_text": "#EEF2F0", "sidebar_secondary": "#A7B3AD",
+        "sidebar_muted": "#7C8781", "sidebar_hover": "#1E2220",
+        "sidebar_active_bg": "#262C2A", "sidebar_accent": "#5EC4B8",
+        "sidebar_border": "#2A2F2D", "sidebar_card_bg": "#171918",
+        "glass_top": "#1E2120", "glass_bot": "#1B1E1D",
+        "glass_border": "#2E3331", "glass_specular": "#2E3331",
+        "subtle_bg": "#232726",
+        "text_primary": "#EEF2F0", "text_secondary": "#A7B3AD", "text_muted": "#7C8781",
+        "accent": "#14B8A6", "accent_2": "#0F766E", "on_accent": "#04211D",
+        "accent_soft": "#17302C",
+        "capsule_bg": "#17302C", "capsule_text": "#5EC4B8",
         "green": "#34D399", "red": "#F87171", "amber": "#FBBF24",
-        "input_bg": "#111B29", "input_border": "#2B3C55", "code_bg": "#0B1220",
-        "nav_hover": "#182638", "divider": "#223148",
+        "input_bg": "#1B1E1D", "input_border": "#343A37", "code_bg": "#101211",
+        "nav_hover": "#232726", "divider": "#2A2F2D",
     },
 }
 
@@ -110,29 +126,29 @@ def build_stylesheet(theme: ThemeName = ThemeName.PORCELAIN, font_scale: float =
 
     QMenu::item {{
         background-color: transparent;
-        color: #FFFFFF;
+        color: {p['text_primary']};
         padding: 8px 28px 8px 14px;
         border-radius: 6px;
     }}
 
     QMenu::item:selected {{
-        background-color: rgba(10, 132, 255, 0.35);
-        color: #FFFFFF;
+        background-color: {p['accent_soft']};
+        color: {p['text_primary']};
     }}
 
     QMenu::item:disabled {{
-        color: #A8B6D1;
+        color: {p['text_muted']};
     }}
 
     QMenu::separator {{
         height: 1px;
-        background-color: rgba(255, 255, 255, 0.14);
+        background-color: {p['divider']};
         margin: 5px 10px;
     }}
 
     #Sidebar {{
         background-color: {p['sidebar_bg']};
-        border-right: 1px solid {p['divider']};
+        border-right: 1px solid {p['sidebar_border']};
     }}
 
     #BrandTitle {{
@@ -541,9 +557,10 @@ def build_stylesheet(theme: ThemeName = ThemeName.PORCELAIN, font_scale: float =
         font-size: 12px; font-weight: 500; color: {p['text_secondary']};
     }}
     QLabel#ProtocolCapsule {{
-        background-color: {p['accent_soft']}; border: 1px solid {p['glass_border']}; border-radius: 6px; padding: 2px 8px;
-        font-size: 11px; font-weight: 600; color: {p['accent']};
+        background-color: {p['capsule_bg']}; border: 1px solid {p['glass_border']}; border-radius: 6px; padding: 2px 8px;
+        font-size: 11px; font-weight: 600; color: {p['capsule_text']};
     }}
+    QLabel#LatencyLabel {{ font-size: 14px; font-weight: 400; color: {p['text_primary']}; padding-left: 10px; }}
     QLabel#NodeFooter {{ font-size: 12px; font-weight: 400; color: {p['text_muted']}; }}
     QTableWidget::item:selected {{
         background-color: {p['accent_soft']};
@@ -562,6 +579,36 @@ def build_stylesheet(theme: ThemeName = ThemeName.PORCELAIN, font_scale: float =
     QPushButton#NavButton[active="true"] {{
         border-left: 3px solid {p['accent']};
         color: {p['accent']}; font-weight: 600;
+    }}
+
+    /* ---- 侧栏专属配色（浅色主题为深墨侧栏，文字/图标走 sidebar_*） ---- */
+    #Sidebar QLabel#BrandTitle {{ color: {p['sidebar_text']}; }}
+    #Sidebar #VersionBadge {{
+        background-color: {p['sidebar_card_bg']}; border: 1px solid {p['sidebar_border']};
+        color: {p['sidebar_muted']};
+    }}
+    #Sidebar QPushButton#NavButton {{ color: {p['sidebar_secondary']}; }}
+    #Sidebar QPushButton#NavButton:hover {{
+        background-color: {p['sidebar_hover']}; color: {p['sidebar_text']};
+    }}
+    #Sidebar QPushButton#NavButton[active="true"] {{
+        background-color: {p['sidebar_active_bg']};
+        border: 1px solid {p['sidebar_border']};
+        border-left: 3px solid {p['sidebar_accent']};
+        color: {p['sidebar_text']}; font-weight: 600;
+    }}
+    #Sidebar QFrame#Card {{
+        background: {p['sidebar_card_bg']};
+        border: 1px solid {p['sidebar_border']};
+    }}
+    #Sidebar QLabel#SecondaryText {{ color: {p['sidebar_secondary']}; }}
+    #Sidebar QLabel#MutedText {{ color: {p['sidebar_muted']}; }}
+    #Sidebar QFrame#SidebarDivider {{ background-color: {p['sidebar_border']}; }}
+    #Sidebar QPushButton#LangButton, #Sidebar QPushButton#ThemeButton {{
+        color: {p['sidebar_muted']};
+    }}
+    #Sidebar QPushButton#LangButton:hover, #Sidebar QPushButton#ThemeButton:hover {{
+        background-color: {p['sidebar_hover']}; color: {p['sidebar_text']};
     }}
     """
     if font_scale and abs(font_scale - 1.0) > 0.01:
