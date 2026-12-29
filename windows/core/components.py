@@ -19,14 +19,28 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-SINGBOX_VERSION = "1.14.5"
+SINGBOX_VERSION = "1.14.10"
+SINGBOX_REVISION = "b6687472371b340a3eb800beeba34d899c5df659"
 SINGBOX_ZIP_URL = (
     "https://github.com/SagerNet/sing-box/releases/download/"
     f"v{SINGBOX_VERSION}/sing-box-{SINGBOX_VERSION}-windows-amd64.zip"
 )
-# SHA-256 of sing-box.exe inside the official v1.14.5 windows-amd64 zip
-# (pinned from the previously bundled, verified binary).
-SINGBOX_EXE_SHA256 = "EDFF63565F767B921C5A07497A5793A9ED39F3837AEF0DB63F79EAED66AC32A4"
+# Pinned SHA-256 digests from official SagerNet/sing-box v1.14.10 release:
+SINGBOX_ZIP_SHA256 = "D7511909646E200C4E37CA518755D9C111D890EB41DB7314E88C92C5F8005A77"
+SINGBOX_EXE_SHA256 = "60B7336156E510111D69EBE58A82D3CEF4F96450EE1C4AA65927BD2C4BF4F663"
+SINGBOX_LICENSE_SHA256 = "BB3805862B583AEE73AD6F7805EC634747A37257A637A3069857843F05EA589C"
+SINGBOX_NOTICE_TEXT = (
+    f"Optional component: sing-box v{SINGBOX_VERSION} (revision {SINGBOX_REVISION})\n"
+    "Upstream repository: https://github.com/SagerNet/sing-box\n"
+    f"Official release archive: {SINGBOX_ZIP_URL}\n"
+    f"Archive SHA-256 : {SINGBOX_ZIP_SHA256.lower()}\n"
+    f"sing-box.exe SHA-256: {SINGBOX_EXE_SHA256.lower()}\n"
+    "License: GNU General Public License v3.0 or later (see SING-BOX-LICENSE),\n"
+    "with the upstream project name-use restriction clause.\n"
+    "JOVQO VPN invokes sing-box as an independent child process via standard JSON\n"
+    "configuration (`sing-box run -c core.runtime.json`) and is not affiliated with\n"
+    "or endorsed by SagerNet / sing-box.\n"
+)
 
 GEO_FULL_BASE = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download"
 SLIM_GEOSITE_CATEGORIES = ("CN", "PRIVATE", "GEOLOCATION-CN")
@@ -103,20 +117,28 @@ def sha256_hex(data: bytes) -> str:
 
 
 def download_singbox(bin_dir: Path, fetch=_fetch, retries: int = 3) -> Path:
-    """Download official sing-box zip, verify exe SHA-256, install atomically."""
+    """Download official sing-box zip, verify exe SHA-256, install atomically with LICENSE/NOTICE."""
     last: Exception | None = None
     for _ in range(max(1, retries)):
         try:
             blob = fetch(SINGBOX_ZIP_URL)
+            lic_bytes: bytes | None = None
             with zipfile.ZipFile(io.BytesIO(blob)) as zf:
                 names = [n for n in zf.namelist() if n.replace("\\", "/").endswith("sing-box.exe")]
                 if not names:
                     raise ComponentError("sing-box.exe not found in archive")
                 exe = zf.read(names[0])
+                lic_names = [n for n in zf.namelist() if n.replace("\\", "/").endswith("/LICENSE") or n == "LICENSE"]
+                if lic_names:
+                    lic_bytes = zf.read(lic_names[0])
             if sha256_hex(exe) != SINGBOX_EXE_SHA256:
                 raise ComponentError("sing-box SHA-256 mismatch, refusing to install")
-            dest = Path(bin_dir) / "sing-box.exe"
+            bin_path = Path(bin_dir)
+            dest = bin_path / "sing-box.exe"
             _atomic_write(dest, exe)
+            if lic_bytes:
+                _atomic_write(bin_path / "SING-BOX-LICENSE", lic_bytes)
+            _atomic_write(bin_path / "SING-BOX-NOTICE", SINGBOX_NOTICE_TEXT.encode("utf-8"))
             return dest
         except Exception as exc:  # noqa: BLE001
             last = exc

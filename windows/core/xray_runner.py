@@ -12,6 +12,7 @@ import sys
 import threading
 from typing import Any, Callable
 
+from core.watchdog import CoreWatchdog, WatchdogAction, WatchdogDecision
 from core.log_store import LogStore
 
 
@@ -156,6 +157,10 @@ class XrayRunner:
         self.memory_watchdog_threshold_mb = 300
         self._last_start_args: tuple[Path, Path, dict[str, Any], str] | None = None
         self._watchdog_generation = 0
+        self.watchdog_interval_sec = 20.0  # 采样间隔；连续 3 次超限（约 1 分钟）才重启
+        self._guard = CoreWatchdog(limit_mb=300)
+        self.last_watchdog_decision: WatchdogDecision | None = None
+        self.on_watchdog_decision: Callable[[WatchdogDecision], None] | None = None
 
     @property
     def is_running(self) -> bool:
@@ -176,6 +181,12 @@ class XrayRunner:
     @property
     def active_binary_path(self) -> Path | None:
         return self._active_binary_path
+
+    def reset_watchdog_session(self) -> None:
+        """用户手动新连接或主动断开时重置看门狗连续超限与熔断计数。"""
+        with self._lock:
+            self._guard.reset_session()
+            self.last_watchdog_decision = None
 
     def start(
         self,
@@ -199,7 +210,9 @@ class XrayRunner:
         )
 
         env = os.environ.copy()
-        env["XRAY_LOCATION_ASSET"] = str(asset_dir.resolve())
+        resolved_asset = str(asset_dir.resolve())
+        env["JOVQO_VPN_LOCATION_ASSET"] = resolved_asset
+        env["XRAY_LOCATION_ASSET"] = resolved_asset
 
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
         # Xray-core 与 sing-box 均采用标准 `run -c <config.json>` 启动方式
@@ -265,12 +278,12 @@ class XrayRunner:
         close_windows_handle(job)
 
     def _memory_watchdog(self, proc: subprocess.Popen[str], generation: int) -> None:
-        """每 60 秒查内核内存；超阈值连续两次则以同一配置重启内核。"""
+        """进程内看门狗（统一生命周期，无独立进程）：定时采样核心内存，
+        持续超阈值才重启，带防抖/冷却/熔断（见 core/watchdog.py）。"""
         import time
 
-        over_count = 0
         while True:
-            time.sleep(60)
+            time.sleep(self.watchdog_interval_sec)
             with self._lock:
                 if generation != self._watchdog_generation or self._stopping:
                     return
@@ -279,35 +292,32 @@ class XrayRunner:
                 enabled = self.memory_watchdog_enabled
                 threshold = max(100, int(self.memory_watchdog_threshold_mb or 300))
             if not enabled:
-                over_count = 0
                 continue
-            mem_mb = process_working_set_mb(proc.pid)
-            if mem_mb is None:
-                continue
-            if mem_mb <= threshold:
-                over_count = 0
-                continue
-            over_count += 1
-            self._log_store.append(
-                f"内核内存 {mem_mb:.0f}MB 超过阈值 {threshold}MB（{over_count}/2）。",
-                source="CLIENT",
-                level="WARN",
-            )
-            if over_count < 2:
+            if self._guard.limit_mb != threshold:
+                self._guard = CoreWatchdog(limit_mb=threshold)
+            decision = self._guard.evaluate([self._guard.sample_process(self._active_core_name, proc.pid, True)])
+            self._publish_decision(decision)
+            if decision.action != WatchdogAction.RESTART_MEMORY_LIMIT:
                 continue
             args = self._last_start_args
             if args is None:
                 return
-            self._log_store.append(
-                f"内存看门狗触发：重启 {self._active_core_name} 核心释放内存，连接将自动恢复。",
-                source="CLIENT",
-                level="WARN",
-            )
             try:
                 self.start(*args[:3], core_name=args[3])
             except Exception as exc:
-                self._log_store.append(f"内存看门狗重启核心失败：{exc}", source="CLIENT", level="ERROR")
+                self._log_store.append(f"[看门狗] 重启核心失败：{exc}", source="CLIENT", level="ERROR")
             return
+
+    def _publish_decision(self, decision: WatchdogDecision) -> None:
+        self.last_watchdog_decision = decision
+        if decision.log_message:
+            self._log_store.append(decision.log_message, source="CLIENT", level=decision.log_level or "INFO")
+        cb = self.on_watchdog_decision
+        if cb is not None:
+            try:
+                cb(decision)
+            except Exception:
+                pass
 
     def _pump_stream(self, stream: Any, default_level: str) -> None:
         try:

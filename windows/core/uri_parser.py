@@ -26,14 +26,19 @@ class ProxyUriError(ValueError):
 
 
 def _b64_decode_str(raw: str) -> str:
-    compact = "".join(raw.strip().split())
-    padded = compact + "=" * ((-len(compact)) % 4)
-    for dec in (base64.b64decode, base64.urlsafe_b64decode):
-        try:
-            return dec(padded.encode("ascii")).decode("utf-8", errors="replace")
-        except Exception:
-            continue
-    raise ProxyUriError("Base64 解码失败")
+    compact = "".join(raw.strip().lstrip("\ufeff").split())
+    if not compact:
+        raise ProxyUriError("Base64 内容为空")
+    # 必须先将 URL-safe 的 -/_ 归一化为 +//，否则标准 b64decode 会静默丢弃 -/_ 导致字节错位乱码！
+    normalized = compact.replace("-", "+").replace("_", "/")
+    rem = len(normalized) % 4
+    if rem == 1:
+        raise ProxyUriError("Base64 长度无效")
+    padded = normalized + ("=" * ((4 - rem) % 4))
+    try:
+        return base64.b64decode(padded.encode("ascii"), validate=True).decode("utf-8", errors="replace")
+    except Exception as exc:
+        raise ProxyUriError("Base64 解码失败") from exc
 
 
 def _parse_vless(raw: str) -> ProxyNode:
@@ -174,10 +179,13 @@ def _parse_shadowsocks(raw: str) -> ProxyNode:
 
     if "@" in body:
         userinfo, hostport = body.rsplit("@", 1)
-        if ":" not in userinfo:
-            userinfo = _b64_decode_str(userinfo)
+        userinfo_unq = unquote(userinfo)
+        if ":" not in userinfo_unq:
+            userinfo = _b64_decode_str(userinfo_unq)
+        else:
+            userinfo = userinfo_unq
     else:
-        decoded = _b64_decode_str(body)
+        decoded = _b64_decode_str(unquote(body))
         if "@" not in decoded:
             raise ProxyUriError("Shadowsocks 链接缺少 @ 分隔符")
         userinfo, hostport = decoded.rsplit("@", 1)
@@ -292,18 +300,23 @@ def parse_proxy_uri(uri: str) -> ProxyNode:
     if not raw:
         raise ProxyUriError("链接不能为空")
     low = raw.lower()
-    if low.startswith("vless://"):
-        return _parse_vless(raw)
-    if low.startswith("vmess://"):
-        return _parse_vmess(raw)
-    if low.startswith("trojan://"):
-        return _parse_trojan(raw)
-    if low.startswith("ss://"):
-        return _parse_shadowsocks(raw)
-    if low.startswith(("hy2://", "hysteria2://")):
-        return _parse_hysteria2(raw)
-    if low.startswith("tuic://"):
-        return _parse_tuic(raw)
+    try:
+        if low.startswith("vless://"):
+            return _parse_vless(raw)
+        if low.startswith("vmess://"):
+            return _parse_vmess(raw)
+        if low.startswith("trojan://"):
+            return _parse_trojan(raw)
+        if low.startswith("ss://"):
+            return _parse_shadowsocks(raw)
+        if low.startswith(("hy2://", "hysteria2://")):
+            return _parse_hysteria2(raw)
+        if low.startswith("tuic://"):
+            return _parse_tuic(raw)
+    except ProxyUriError:
+        raise
+    except ValueError as exc:
+        raise ProxyUriError(f"链接字段格式错误：{exc}") from exc
     raise ProxyUriError("不支持的链接协议（支持 vless/vmess/trojan/ss/hy2/tuic）")
 
 

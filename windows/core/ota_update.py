@@ -823,6 +823,7 @@ def build_updater_script(current_exe: Path, new_exe: Path, backup_exe: Path) -> 
     备份失败重启旧版退出；替换失败用备份回滚并重启旧版。"""
     # 每一步落日志到脚本同目录 jovqo-ota-updater.log：更新失败不再静默无痕
     return f"""@echo off
+chcp 65001 >nul
 setlocal
 set "_log=%~dp0jovqo-ota-updater.log"
 echo [%date% %time%] ota updater start: {current_exe.name} >> "%_log%"

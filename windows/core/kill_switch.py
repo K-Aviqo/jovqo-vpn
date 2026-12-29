@@ -25,8 +25,9 @@ import sys
 from typing import Any, Protocol
 
 
-RULE_PREFIX = "JOVQO_VPN_KillSwitch_"
-LEGACY_FIREWALL_PREFIXES = ("JOVQO_Tun_KillSwitch_", "AeroLink_KillSwitch_")
+from core.legacy_compat import LEGACY_FIREWALL_PREFIXES, NEW_FIREWALL_PREFIX
+
+RULE_PREFIX = NEW_FIREWALL_PREFIX
 _LEGACY_SUFFIXES = ("Allow_Core", "Allow_Loopback", "Allow_LAN", "Block_All_Outbound")
 # 旧版（含同前缀旧规则）全部清理名单，测试与兼容层依赖此常量。
 LEGACY_RULE_NAMES = tuple(

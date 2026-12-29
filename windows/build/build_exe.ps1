@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    一键将 JOVQO VPN v4.0（作者：JOVQO）打包为单个 Windows 可执行文件 (dist\JOVQO VPN.exe)。
+    一键将 JOVQO VPN v4.3.3（作者：JOVQO）打包为单个 Windows 可执行文件 (dist\JOVQO VPN.exe)。
 #>
 param(
     [switch]$CleanVenv
@@ -23,20 +23,19 @@ $PythonExe = Join-Path $VenvDir "Scripts\python.exe"
 $PyInstallerExe = Join-Path $VenvDir "Scripts\pyinstaller.exe"
 
 & $PythonExe -m pip install --upgrade pip
-& $PythonExe -m pip install -r (Join-Path $ProjectRoot "requirements.txt") pyinstaller
+& $PythonExe -m pip install -r (Join-Path $ProjectRoot "requirements.txt") pyinstaller pytest
 
 Write-Host "==> [2/4] 运行全部单元测试与静态零上报安全审计..." -ForegroundColor Cyan
-& $PythonExe -m unittest discover -s tests -v
+& $PythonExe -m pytest -q tests
 
-Write-Host "==> [3/4] 使用 PyInstaller 打包单文件 JOVQO VPN.exe (v4.0)..." -ForegroundColor Cyan
-& $PyInstallerExe (Join-Path $ProjectRoot "build\JOVQO VPN.spec") --clean --noconfirm
+Write-Host "==> [3/4] 使用 PyInstaller 打包单文件 JOVQO VPN.exe (v4.3.3, upx=False)..." -ForegroundColor Cyan
+& $PyInstallerExe (Join-Path $ProjectRoot "build\JOVQO-VPN.spec") --clean --noconfirm
 
-Write-Host "==> [4/4] 整理发布目录 dist\ ..." -ForegroundColor Cyan
+Write-Host "==> [4/4] 整理发布目录 dist\ （仅复制核心与合规文件，剔除已废弃冗余二进制）..." -ForegroundColor Cyan
 $DistBin = Join-Path $ProjectRoot "dist\bin"
 New-Item -ItemType Directory -Force -Path $DistBin | Out-Null
-Copy-Item -Force (Join-Path $ProjectRoot "bin\README.md") (Join-Path $DistBin "README.md")
 
-foreach ($f in @("xray.exe", "sing-box.exe", "geoip.dat", "geosite.dat", "wintun.dll", "tun2socks.exe")) {
+foreach ($f in @("README.md", "LICENSE", "NOTICE", "jovqo-vpn-core.exe", "sing-box.exe", "SING-BOX-LICENSE", "SING-BOX-NOTICE", "geoip.dat", "geosite.dat", "geo-manifest.json")) {
     $src = Join-Path $ProjectRoot "bin\$f"
     if (Test-Path $src) {
         Copy-Item -Force $src (Join-Path $DistBin $f)
@@ -49,6 +48,6 @@ $Hash = (Get-FileHash $ExePath -Algorithm SHA256).Hash
 $SizeMB = [Math]::Round((Get-Item $ExePath).Length / 1MB, 2)
 
 Write-Host ""
-Write-Host "JOVQO VPN v4.0（作者：JOVQO）打包完成！" -ForegroundColor Green
+Write-Host "JOVQO VPN v4.3.3（作者：JOVQO）打包完成！" -ForegroundColor Green
 Write-Host "EXE 路径 : $ExePath ($SizeMB MB)"
 Write-Host "SHA-256  : $Hash"

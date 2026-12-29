@@ -24,16 +24,26 @@ NEW_BACKUP_PREFIX = "jovqo-vpn-backup-"
 NEW_RUN_VALUE = "JOVQO VPN"
 NEW_FIREWALL_PREFIX = "JOVQO_VPN_KillSwitch_"
 NEW_SHORTCUT_NAME = "JOVQO VPN"
+NEW_TUN_INTERFACE_NAME = "JOVQO VPN Tun"
 
 # ---------------------------------------------------------------- 旧名称（仅兼容用途）
 LEGACY_DIR_NAMES = ("JOVQO Tun", "Aviqo", "AeroLink")
 LEGACY_ENV_PREFIXES = ("JOVQO_TUN_", "AVIQO_")  # 优先级：JOVQO_VPN_ > JOVQO_TUN_ > AVIQO_
 LEGACY_AADS = (b"JOVQO-Tun-v4-Config", b"Aviqo-v4-Config", b"AeroLink-v4-Config")
 LEGACY_ENVELOPE_MARKERS = ("jovqo-tun_encrypted", "aviqo_encrypted", "aerolink_encrypted")
-LEGACY_BACKUP_PREFIXES = ("jovqo-tun-backup-", "jovqo-vpn-backup-", "aerolink-backup-")
+LEGACY_BACKUP_PREFIXES = ("jovqo-tun-backup-", "aviqo-backup-", "aerolink-backup-")
 LEGACY_RUN_VALUES = ("JOVQO Tun", "Aviqo", "AeroLink")
-LEGACY_FIREWALL_PREFIXES = ("JOVQO_Tun_KillSwitch_", "JOVQO_VPN_KillSwitch_", "AeroLink_KillSwitch_")
+LEGACY_FIREWALL_PREFIXES = ("JOVQO_Tun_KillSwitch_", "Aviqo_KillSwitch_", "AeroLink_KillSwitch_")
 LEGACY_SHORTCUT_NAMES = ("JOVQO Tun", "Aviqo", "AeroLink")
+LEGACY_TUN_INTERFACE_NAMES = ("AviqoTun", "JovqoTun", "AeroLinkTun", "JOVQO Tun")
+
+
+def normalize_tun_interface_name(raw: str | None) -> str:
+    """将空值或历史旧版虚拟网卡名统一迁移为标准网卡名 `JOVQO VPN Tun`。"""
+    val = str(raw or "").strip()
+    if not val or val in LEGACY_TUN_INTERFACE_NAMES:
+        return NEW_TUN_INTERFACE_NAME
+    return val
 
 # 配置目录中需要迁移的文件/目录
 CONFIG_ITEMS = (

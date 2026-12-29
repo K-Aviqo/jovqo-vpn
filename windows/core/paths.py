@@ -55,12 +55,20 @@ def resolve_app_paths(entry_file: Path | None = None) -> AppPaths:
     bin_dir = app_dir / "bin"
     portable_config = app_dir / "config"
 
+    local_app_data = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
     if _is_dir_writable(portable_config):
         config_dir = portable_config
     else:
-        local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home())
-        config_dir = Path(local_app_data) / "JOVQO VPN" / "config"
+        from core.legacy_compat import NEW_DIR_NAME
+
+        config_dir = local_app_data / NEW_DIR_NAME / "config"
         config_dir.mkdir(parents=True, exist_ok=True)
+
+    from core.legacy_compat import migrate_legacy_config
+
+    migration = migrate_legacy_config(config_dir, local_app_data)
+    if migration.effective_dir is not None:
+        config_dir = migration.effective_dir
 
     return AppPaths(
         app_dir=app_dir,

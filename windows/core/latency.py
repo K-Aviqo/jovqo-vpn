@@ -85,6 +85,7 @@ def measure_nodes_tcp_batch(
     nodes: list[VlessRealityNode],
     timeout: float = 3.0,
     max_workers: int = 8,
+    on_each=None,
 ) -> list[LatencyResult]:
     if not nodes:
         return []
@@ -93,7 +94,13 @@ def measure_nodes_tcp_batch(
     with ThreadPoolExecutor(max_workers=workers) as pool:
         future_map = {pool.submit(measure_tcp_latency, node, timeout): node for node in nodes}
         for future in as_completed(future_map):
-            results.append(future.result())
+            res = future.result()
+            results.append(res)
+            if on_each is not None:
+                try:
+                    on_each(res)
+                except Exception:
+                    pass
     return results
 
 
@@ -129,7 +136,7 @@ def find_fastest_node(
 
 
 def wait_local_port(port: int, timeout_sec: float = 5.0, is_alive=None) -> bool:
-    """等本地代理端口可连（核心真起来才算已连接），上限 timeout_sec。"""
+    """等本地代理端口可连（核心真起来且端口已监听才算已连接），超时返回 False。"""
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if is_alive is not None and not is_alive():
@@ -138,5 +145,6 @@ def wait_local_port(port: int, timeout_sec: float = 5.0, is_alive=None) -> bool:
             with socket.create_connection(("127.0.0.1", int(port)), timeout=0.3):
                 return True
         except OSError:
-            time.sleep(0.1)
-    return bool(is_alive()) if is_alive is not None else False
+            time.sleep(0.08)
+    return False
+

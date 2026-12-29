@@ -13,10 +13,13 @@ from typing import Any
 import uuid
 
 
+from core.legacy_compat import normalize_tun_interface_name
+
+
 APP_NAME = "JOVQO VPN"
 # 版本号唯一来源：关于页显示、OTA 检查、打包版本信息都以此为准；
 # 发版先改这里再打 GitHub tag（vX.Y.Z 与之对应）。
-APP_VERSION = "4.3.2"
+APP_VERSION = "4.3.3"
 APP_AUTHOR = "JOVQO"
 
 PLACEHOLDER_UUID = "00000000-0000-0000-0000-000000000000"
@@ -172,13 +175,11 @@ class LatencyMode(str, Enum):
 
 class TunEngine(str, Enum):
     XRAY_TUN = "xray_tun"
-    TUN2SOCKS = "tun2socks"
 
     @property
     def label(self) -> str:
         return {
-            TunEngine.XRAY_TUN: "核心原生 TUN（Xray v25+ / sing-box + wintun.dll）",
-            TunEngine.TUN2SOCKS: "tun2socks 引擎（bin/tun2socks.exe + wintun.dll）",
+            TunEngine.XRAY_TUN: "统一 sing-box TUN 引擎（内置 Wintun）",
         }[self]
 
 
@@ -592,7 +593,7 @@ class AppSettings:
             observatory_probe_url=str(data.get("observatory_probe_url") or "https://www.gstatic.com/generate_204"),
             tun_enabled=bool(data.get("tun_enabled", False)),
             tun_engine=str(data.get("tun_engine") or TunEngine.XRAY_TUN.value),
-            tun_interface_name=("JOVQO VPN Tun" if str(data.get("tun_interface_name") or "") in ("", "AviqoTun") else str(data.get("tun_interface_name"))),
+            tun_interface_name=normalize_tun_interface_name(data.get("tun_interface_name")),
             tun_mtu=int(data.get("tun_mtu") or 1500),
             latency_mode=str(data.get("latency_mode") or LatencyMode.TCP_PING.value),
             latency_test_url=str(data.get("latency_test_url") or "http://www.gstatic.com/generate_204"),

@@ -119,7 +119,7 @@ from core.subscription import SubscriptionError, fetch_subscription_text, parse_
 from core.system_proxy import SystemProxyManager
 from core.traffic_guard import QuotaStatus, TrafficGuard
 from core.tun_stats import TunCounterTracker, read_adapter_counters
-from core.tun_mode import Tun2SocksRunner, check_tun_readiness, is_windows_admin, relaunch_as_admin
+from core.tun_mode import check_tun_readiness, is_windows_admin, relaunch_as_admin
 from core.uri_parser import ProxyUriError, build_proxy_uri, parse_clipboard_nodes, parse_proxy_uri
 from core.xray_config import generate_xray_config, inspect_assets
 from core.xray_runner import XrayRunner
@@ -187,6 +187,10 @@ class _BridgeSignals(QObject):
     ota_check_done = Signal(object, bool)
     ota_apply_done = Signal(object)
     ota_progress = Signal(object)  # OTA 进度事件 dict（core/ota_update.py）
+    connect_done = Signal(object)
+    disconnect_done = Signal(object)
+    watchdog_updated = Signal(object)
+    ui_call = Signal(object)  # 后台线程 → 界面线程回调
 
 
 def _smooth_scroll(area) -> None:
@@ -353,7 +357,6 @@ class MainWindow(QMainWindow):
         self._shortcuts = ShortcutManager(app_dir=self._paths.app_dir, icon_ico=self._paths.icon_ico)
         self._hotkey = WindowsGlobalHotkey()
         self._hotkey_filter = _WinHotkeyEventFilter(self._hotkey.hotkey_id, self._on_global_hotkey_pressed)
-        self._tun_runner = Tun2SocksRunner(log_store=self._log_store)
 
         self._signals = _BridgeSignals()
         self._signals.log_added.connect(self._on_log_entry_ui)
@@ -370,6 +373,10 @@ class MainWindow(QMainWindow):
         self._signals.ota_check_done.connect(self._on_ota_check_done_ui)
         self._signals.ota_apply_done.connect(self._on_ota_apply_done_ui)
         self._signals.ota_progress.connect(self._on_ota_progress_ui)
+        self._signals.connect_done.connect(self._on_connect_done)
+        self._signals.disconnect_done.connect(self._on_disconnect_done)
+        self._signals.watchdog_updated.connect(self._on_watchdog_decision_ui)
+        self._signals.ui_call.connect(lambda fn: fn())
 
         self._log_store.add_listener(lambda entry: self._signals.log_added.emit(entry))
 
@@ -378,6 +385,7 @@ class MainWindow(QMainWindow):
             log_store=self._log_store,
             on_unexpected_exit=lambda code: self._signals.xray_unexpected_exit.emit(code),
         )
+        self._runner.on_watchdog_decision = lambda dec: self._signals.watchdog_updated.emit(dec)
 
         self._settings: AppSettings = self._store.load_settings()
         self._lang = "en" if getattr(self._settings, "language", "zh") == "en" else "zh"
@@ -408,9 +416,26 @@ class MainWindow(QMainWindow):
         self._sub_auto_batch_remaining = 0  # 订阅自动更新批次未完成份数（0=无批次）
         self._sub_auto_batch_ok = 0
         self._sub_auto_batch_fail = 0
+        self._sub_update_remaining = 0      # 节点订阅拉取进行中计数（全部完成才恢复按钮）
+        self._rule_sub_remaining = 0        # 规则订阅拉取进行中计数（全部完成才恢复按钮与重连）
+        self._single_ping_busy = False      # 单节点测速互斥
+        self._batch_ping_busy = False       # 批量测速互斥
+        self._batch_ping_done = 0
+        self._batch_ping_total = 0
+        self._qr_scan_busy = False          # 扫码识别互斥
+        self._component_downloading: set[str] = set()
+        self._assets_cache = None           # 资产探测缓存（避免高频刷新反复磁盘 stat）
+        self._admin_cached: bool | None = None
+        self._last_watchdog_status = ""
         self._auto_switch_probing = False
         self._reconnecting_state = False
         self._reconnect_generation = 0
+        # 连接/断开后台操作状态（单一来源，防重复点击）
+        self._conn_op_busy = False
+        self._conn_op_kind = ""
+        self._conn_thread: threading.Thread | None = None
+        self._pending_connect = False
+        self._pending_disconnect = False
         self._tun_active = False
         self._tun_tracker = TunCounterTracker()
         self._ota_busy = False
@@ -470,19 +495,13 @@ class MainWindow(QMainWindow):
             app.installNativeEventFilter(self._hotkey_filter)
         self._apply_global_hotkey(self._settings.global_hotkey, silent=True)
 
-        # 启动时脏退出恢复（系统代理 + Kill Switch 防火墙规则）
-        rec_proxy = self._proxy_manager.recover_from_dirty_exit()
-        if rec_proxy:
-            self._log_store.append(rec_proxy, source="CLIENT", level="WARN")
-        rec_ks = self._kill_switch.recover_from_dirty_exit()
-        if rec_ks:
-            self._log_store.append(rec_ks, source="CLIENT", level="WARN")
-
         self._log_store.append(
             f"{APP_NAME} v{APP_VERSION} 已就绪。",
             source="CLIENT",
             level="INFO",
         )
+        # 启动时脏退出恢复（含 PowerShell 防火墙残留探测）走后台，首屏 0 阻塞
+        QTimer.singleShot(50, self._recover_dirty_exit_async)
         # 订阅自动更新：启动后延迟检查（距上次超过间隔立即更新），之后每分钟巡检到期
         QTimer.singleShot(3000, self._check_subscription_auto_update)
         # OTA 静默检查：启动后查一次，有新版才弹窗，其余结果不打扰
@@ -634,6 +653,7 @@ class MainWindow(QMainWindow):
         self._badge_dns = GlassBadge("DNS SHIELD", "neutral")
         self._badge_lan = GlassBadge("LAN", "neutral")
         self._badge_pool = GlassBadge("SINGLE", "neutral")
+        self._badge_guard = GlassBadge(f"GUARD {self._settings.memory_watchdog_threshold_mb}MB", "neutral")
         self._uptime_pill = GlassBadge("00:00:00", "neutral")
 
         header_row.addWidget(header)
@@ -643,7 +663,7 @@ class MainWindow(QMainWindow):
         # 状态徽章单独一行：EN 长标签/大字模式下不挤压标题、不横向溢出
         badge_row = QHBoxLayout()
         badge_row.setSpacing(6)
-        for b in (self._badge_proxy, self._badge_tun, self._badge_ks, self._badge_dns, self._badge_lan, self._badge_pool):
+        for b in (self._badge_proxy, self._badge_tun, self._badge_ks, self._badge_dns, self._badge_lan, self._badge_pool, self._badge_guard):
             badge_row.addWidget(b)
         badge_row.addStretch(1)
         layout.addLayout(badge_row)
@@ -727,7 +747,7 @@ class MainWindow(QMainWindow):
         t_head.addWidget(t_title)
         t_head.addStretch(1)
         t_head.addWidget(self._tun_admin_btn)
-        self._tun_desc_lbl = QLabel("接管全部终端/游戏/UDP 流量（需管理员权限与 wintun.dll）")
+        self._tun_desc_lbl = QLabel("接管全部终端/游戏/UDP 流量（需管理员权限与 sing-box 核心）")
         self._tun_desc_lbl.setObjectName("SecondaryText")
         self._tun_desc_lbl.setWordWrap(True)
         t_txt.addLayout(t_head)
@@ -885,8 +905,10 @@ class MainWindow(QMainWindow):
         clip_btn = QPushButton("剪贴板导入")
         clip_btn.setObjectName("PrimaryButton")
         clip_btn.clicked.connect(self._import_from_clipboard)
+        self._clip_btn = clip_btn
 
         scan_btn = QPushButton("扫一扫导入")
+        self._scan_btn = scan_btn
         scan_menu = QMenu(scan_btn)
         act_screen = QAction("扫描当前屏幕二维码（离线截屏）", scan_menu)
         act_screen.triggered.connect(self._scan_qr_from_screen)
@@ -987,6 +1009,7 @@ class MainWindow(QMainWindow):
         edit_btn.clicked.connect(self._edit_highlighted_node)
         ping_btn = QPushButton("测速")
         ping_btn.clicked.connect(self._ping_highlighted_node)
+        self._node_ping_btn = ping_btn
         qr_btn = QPushButton("二维码分享")
         qr_btn.clicked.connect(self._share_highlighted_qr)
         copy_btn = QPushButton("复制链接")
@@ -1286,6 +1309,7 @@ class MainWindow(QMainWindow):
         apply_enc_btn = QPushButton("应用加密策略")
         apply_enc_btn.setObjectName("PrimaryButton")
         apply_enc_btn.clicked.connect(self._apply_encryption_mode)
+        self._apply_enc_btn = apply_enc_btn
         enc_row.addWidget(self._enc_mode_combo, 1)
         enc_row.addWidget(apply_enc_btn)
         enc_root.addLayout(enc_row)
@@ -1305,6 +1329,7 @@ class MainWindow(QMainWindow):
         bak_now_btn = QPushButton("立即创建备份")
         bak_now_btn.setObjectName("PrimaryButton")
         bak_now_btn.clicked.connect(self._create_manual_backup)
+        self._bak_now_btn = bak_now_btn
         bak_head.addWidget(bak_title)
         bak_head.addStretch(1)
         bak_root.addLayout(bak_head)
@@ -1331,8 +1356,10 @@ class MainWindow(QMainWindow):
         bak_actions = QHBoxLayout()
         verify_bak_btn = QPushButton("校验 SHA-256 完整性")
         verify_bak_btn.clicked.connect(self._verify_selected_backup)
+        self._verify_bak_btn = verify_bak_btn
         restore_bak_btn = QPushButton("一键恢复选中备份")
         restore_bak_btn.clicked.connect(self._restore_selected_backup)
+        self._restore_bak_btn = restore_bak_btn
         del_bak_btn = QPushButton("删除备份")
         del_bak_btn.setObjectName("DangerButton")
         del_bak_btn.clicked.connect(self._delete_selected_backup)
@@ -1489,9 +1516,6 @@ class MainWindow(QMainWindow):
         pro_form.setContentsMargins(20, 16, 20, 16)
         pro_form.setSpacing(10)
 
-        self._tun_engine_combo = NoWheelComboBox()
-        for eng in TunEngine:
-            self._tun_engine_combo.addItem(eng.label, eng.value)
         self._tun_iface_edit = QLineEdit()
         self._tun_mtu_spin = NoWheelSpinBox()
         self._tun_mtu_spin.setRange(1280, 9000)
@@ -1533,7 +1557,6 @@ class MainWindow(QMainWindow):
         for act in BreakerAction:
             self._breaker_action_combo.addItem(act.label, act.value)
 
-        pro_form.addRow("TUN 底层引擎", self._tun_engine_combo)
         pro_form.addRow("TUN 虚拟网卡名", self._tun_iface_edit)
         pro_form.addRow("TUN MTU", self._tun_mtu_spin)
         pro_form.addRow("节点自动切换", self._autoswitch_chk)
@@ -1573,7 +1596,7 @@ class MainWindow(QMainWindow):
 
         sb_row = QHBoxLayout()
         self._singbox_path_edit = QLineEdit()
-        self._singbox_path_edit.setPlaceholderText("留空默认 ./bin/sing-box.exe（Hysteria2 / TUIC 所需）")
+        self._singbox_path_edit.setPlaceholderText("留空默认 ./bin/sing-box.exe（Hy2 / TUIC / TUN 所需）")
         b2 = QPushButton("浏览...")
         b2.clicked.connect(lambda: self._browse_core_binary(self._singbox_path_edit, "选择 sing-box.exe"))
         sb_row.addWidget(self._singbox_path_edit, 1)
@@ -1628,7 +1651,7 @@ class MainWindow(QMainWindow):
         comp_layout.addWidget(comp_hint)
 
         sb_comp_row = QHBoxLayout()
-        self._singbox_status_lbl = QLabel("sing-box 核心（Hysteria2 / TUIC）：检测中")
+        self._singbox_status_lbl = QLabel("sing-box 核心（Hysteria2 / TUIC / TUN）：检测中")
         self._singbox_dl_btn = QPushButton("下载 sing-box")
         self._singbox_dl_btn.clicked.connect(lambda: self._download_component("singbox"))
         sb_comp_row.addWidget(self._singbox_status_lbl, 1)
@@ -1667,7 +1690,7 @@ class MainWindow(QMainWindow):
             f"版本 {APP_VERSION}\n"
             "© 2026 JOVQO\n"
             "• 无遥测：不收集使用数据，不上传崩溃报告。\n"
-            "• 开源内核：Xray-core 与 sing-box，遵循各自开源许可证。\n"
+            "• 开源内核：JOVQO VPN Core (based on XTLS/Xray-core, MPL-2.0) 与 sing-box (GPL-3.0-or-later)。\n"
             "• 隐私保护：断线保护（Kill Switch）、DNS 防泄漏、配置加密存储。"
         )
         ac_body.setObjectName("SecondaryText")
@@ -1769,6 +1792,50 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 连接状态机 / 失败清理 / 托盘 / 诊断 / 大字
     # ------------------------------------------------------------------
+    def _is_admin_fast(self) -> bool:
+        if self._admin_cached is None:
+            self._admin_cached = is_windows_admin()
+        return self._admin_cached
+
+    def _get_assets(self, force: bool = False):
+        if force or self._assets_cache is None:
+            self._assets_cache = inspect_assets(
+                self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path
+            )
+        return self._assets_cache
+
+    def _recover_dirty_exit_async(self) -> None:
+        def work():
+            p_msg = self._proxy_manager.recover_from_dirty_exit()
+            k_msg = self._kill_switch.recover_from_dirty_exit()
+            return p_msg, k_msg
+
+        def done(res, err):
+            if err is not None:
+                self._log_store.append(f"启动残留检测异常：{err}", source="CLIENT", level="WARN")
+                return
+            p_msg, k_msg = res
+            if p_msg:
+                self._log_store.append(p_msg, source="CLIENT", level="WARN")
+            if k_msg:
+                self._log_store.append(k_msg, source="CLIENT", level="WARN")
+            if p_msg or k_msg:
+                self._refresh_dashboard()
+                self._refresh_security_page()
+
+        self._run_bg(work, done, name="dirty-exit-recover")
+
+    def _on_watchdog_decision_ui(self, decision) -> None:
+        if decision is None:
+            return
+        self._last_watchdog_status = str(getattr(decision, "status_text", "") or "")
+        if hasattr(self, "_badge_guard"):
+            self._badge_guard.setText(str(getattr(decision, "ui_badge_text", "GUARD") or "GUARD"))
+            self._badge_guard.set_tone(str(getattr(decision, "ui_badge_tone", "neutral") or "neutral"))
+        pid = self._runner.pid
+        if self._runner.is_running and pid and self._last_watchdog_status:
+            self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", self._last_watchdog_status)
+
     def _set_conn_state(self, state: ConnectionState, failure: str = "") -> None:
         self._conn_state = state
         if failure:
@@ -1780,10 +1847,6 @@ class MainWindow(QMainWindow):
     def _cleanup_failed_connection(self, raw_reason: str) -> tuple[str, str, str]:
         """失败自动清理：停核心/TUN、系统代理指回原状不留死端口、KS 状态明说。"""
         code, title, advice = humanize_failure(raw_reason)
-        try:
-            self._tun_runner.stop()
-        except Exception:
-            pass
         self._tun_active = False
         try:
             self._runner.stop()
@@ -2038,14 +2101,18 @@ class MainWindow(QMainWindow):
         if node:
             warn = "（占位符，请替换）" if node.is_placeholder() else ""
             self._hero_node_lbl.setText(f"[{node.get_protocol().badge}] {node.name} · {node.address}:{node.port} {warn}".strip())
+            eff_core = self._runner.active_core_name if running else ("sing-box" if self._settings.tun_enabled else node.required_core())
             self._hero_proto_lbl.setText(
-                f"引擎：{node.required_core()} · 协议：{node.get_protocol().label} · 调度：{self._settings.get_pool_strategy().label}"
+                f"引擎：{eff_core} · 协议：{node.get_protocol().label} · 调度：{self._settings.get_pool_strategy().label}"
             )
         else:
             self._hero_node_lbl.setText("尚未配置节点，请先前往「节点与订阅」导入")
             self._hero_proto_lbl.setText("支持 VLESS / VMess / Trojan / SS / Hysteria2 / TUIC")
 
-        self._connect_btn.setText("断开连接" if (running or self._reconnecting_state) else "连接")
+        if self._conn_op_busy:
+            self._connect_btn.setText(self._conn_button_busy_text())
+        else:
+            self._connect_btn.setText("断开连接" if (running or self._reconnecting_state) else "连接")
         self._connect_btn.setProperty("connected", running or self._reconnecting_state)
         self._connect_btn.style().unpolish(self._connect_btn)
         self._connect_btn.style().polish(self._connect_btn)
@@ -2059,8 +2126,8 @@ class MainWindow(QMainWindow):
             else f"已关闭{hk_hint} · 退出自动关闭防断网"
         )
 
-        assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
-        tun_r = check_tun_readiness(self._settings, assets)
+        assets = self._get_assets()
+        tun_r = check_tun_readiness(self._settings, assets, admin_override=self._is_admin_fast())
         self._tun_switch.set_checked_silently(self._settings.tun_enabled)
         self._tun_admin_btn.setVisible(sys.platform == "win32" and not tun_r.is_admin)
         if self._tun_active:
@@ -2068,7 +2135,7 @@ class MainWindow(QMainWindow):
         elif self._settings.tun_enabled:
             self._tun_desc_lbl.setText("已启用（连接时挂载虚拟网卡）" if tun_r.ready else tun_r.reason)
         else:
-            self._tun_desc_lbl.setText("接管全系统终端/游戏/UDP 流量（需管理员权限与 wintun.dll）")
+            self._tun_desc_lbl.setText("接管全系统终端/游戏/UDP 流量（需管理员权限与 sing-box 核心）")
 
         # 顶部安全与模式胶囊徽章
         self._badge_proxy.set_tone("success" if proxy_on else "neutral")
@@ -2121,13 +2188,20 @@ class MainWindow(QMainWindow):
         pid = self._runner.pid
         if running and pid:
             dur = _format_duration(int(time.monotonic() - self._connected_at)) if self._connected_at else "00:00:00"
-            self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", f"已运行 {dur}")
+            sub_txt = self._last_watchdog_status or f"已运行 {dur}"
+            self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", sub_txt)
             self._uptime_pill.setText(dur)
             self._uptime_pill.set_tone("success")
+            if not self._last_watchdog_status and hasattr(self, "_badge_guard"):
+                self._badge_guard.setText(f"GUARD {self._settings.memory_watchdog_threshold_mb}MB")
+                self._badge_guard.set_tone("success" if self._settings.memory_watchdog_enabled else "neutral")
         else:
             self._core_metric.set_value("未运行", "等待连接")
             self._uptime_pill.setText("00:00:00")
             self._uptime_pill.set_tone("neutral")
+            if hasattr(self, "_badge_guard"):
+                self._badge_guard.setText(f"GUARD {self._settings.memory_watchdog_threshold_mb}MB")
+                self._badge_guard.set_tone("neutral")
 
         up_t, down_t = self._stats_collector.get_persisted_totals()
         q_status = self._traffic_guard.evaluate(up_t + down_t)
@@ -2240,15 +2314,20 @@ class MainWindow(QMainWindow):
             return
         if hasattr(self, "_singbox_status_lbl"):
             self._singbox_status_lbl.setText(
-                "sing-box 核心（Hysteria2 / TUIC）：已安装" if st.singbox_installed
-                else "sing-box 核心（Hysteria2 / TUIC）：未安装（可选）"
+                "sing-box 核心（Hysteria2 / TUIC / TUN）：已安装" if st.singbox_installed
+                else "sing-box 核心（Hysteria2 / TUIC / TUN）：未安装（可选）"
             )
-            self._singbox_dl_btn.setText("重新下载 sing-box" if st.singbox_installed else "下载 sing-box")
+            if "singbox" not in self._component_downloading:
+                self._singbox_dl_btn.setEnabled(True)
+                self._singbox_dl_btn.setText("重新下载 sing-box" if st.singbox_installed else "下载 sing-box")
         if hasattr(self, "_geo_status_lbl"):
             pack = {"slim": "中国分流小包（默认）", "full": "全球规则包", "missing": "缺失"}.get(st.geo_pack, st.geo_pack)
             self._geo_status_lbl.setText(f"Geo 规则包：{pack}")
 
     def _download_component(self, kind: str) -> None:
+        if kind in self._component_downloading:
+            return
+        self._component_downloading.add(kind)
         btn = self._singbox_dl_btn if kind == "singbox" else self._geo_dl_btn
         btn.setEnabled(False)
         btn.setText("下载中...")
@@ -2267,13 +2346,20 @@ class MainWindow(QMainWindow):
                 msg, err = "", str(exc)
             except Exception as exc:  # noqa: BLE001
                 msg, err = "", str(exc)
-            QTimer.singleShot(0, lambda: self._on_component_downloaded(kind, msg, err))
+            self._signals.ui_call.emit(lambda k=kind, m=msg, e=err: self._on_component_downloaded(k, m, e))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, daemon=True, name=f"dl-{kind}").start()
 
     def _on_component_downloaded(self, kind: str, msg: str, err: str) -> None:
+        self._component_downloading.discard(kind)
+        btn = self._singbox_dl_btn if kind == "singbox" else self._geo_dl_btn
+        btn.setEnabled(True)
+        if kind == "geo":
+            btn.setText("下载全球规则包")
+        self._get_assets(force=True)
         self._refresh_component_status()
         self._refresh_asset_status()
+        self._refresh_dashboard()
         if getattr(self, "_lang", "zh") == "en":
             _i18n_retranslate(self, "en")
         if err:
@@ -2282,22 +2368,22 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "下载完成", msg)
 
     def _refresh_asset_status(self) -> None:
-        s = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
+        s = self._get_assets(force=True)
         if s.xray_exists and s.singbox_exists:
-            self._sidebar_core_lbl.setText("主力核心就绪")
+            self._sidebar_core_lbl.setText("双核心就绪")
         elif s.xray_exists:
             self._sidebar_core_lbl.setText("主力核心就绪")
         else:
             self._sidebar_core_lbl.setText("主力核心缺失")
         self._sidebar_geo_lbl.setText(
-            f"{'Geo 小包' if s.geo_ready else 'Geo 缺失'} · {'Wintun 就绪' if s.wintun_exists else '无 Wintun'}"
+            f"{'Geo 小包' if s.geo_ready else 'Geo 缺失'} · {'sing-box TUN 就绪' if s.singbox_exists else '无 sing-box'}"
         )
         self._asset_status_lbl.setText(
             f"资源目录：{s.asset_dir}\n"
             f"• Xray ({s.xray_path.name})：{'就绪' if s.xray_exists else '缺失'}   "
-            f"• sing-box ({s.singbox_path.name}，Hy2/TUIC)：{'就绪' if s.singbox_exists else '未放置(可选)'}\n"
+            f"• sing-box ({s.singbox_path.name}，Hy2/TUIC/TUN)：{'就绪' if s.singbox_exists else '未放置(可选)'}\n"
             f"• geoip.dat：{'就绪' if s.geoip_exists else '缺失'}   • geosite.dat：{'就绪' if s.geosite_exists else '缺失'}   "
-            f"• wintun.dll：{'就绪' if s.wintun_exists else '未放置'}   • 管理员：{'是' if is_windows_admin() else '普通用户'}"
+            f"• 管理员：{'是' if self._is_admin_fast() else '普通用户'}"
         )
 
     def _refresh_pool_summary(self) -> None:
@@ -2329,9 +2415,9 @@ class MainWindow(QMainWindow):
 
     def _refresh_audit_json(self) -> None:
         node = self._get_selected_node() or ProxyNode()
-        assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
+        assets = self._get_assets()
         rule_sets = self._store.load_active_rule_sets(self._rule_subs)
-        enable_native_tun = self._settings.tun_enabled and self._settings.get_tun_engine() == TunEngine.XRAY_TUN
+        enable_native_tun = bool(self._settings.tun_enabled)
         pool_nodes = self._get_pool_nodes()
 
         if node.required_core() == "sing-box" or enable_native_tun:
@@ -2342,7 +2428,7 @@ class MainWindow(QMainWindow):
                 enable_native_tun=enable_native_tun,
                 pool_nodes=pool_nodes,
             )
-            self._audit_title_lbl.setText("运行时 sing-box 配置 JSON（Hysteria2 / TUIC 实时可审计预览）")
+            self._audit_title_lbl.setText("运行时 sing-box 配置 JSON（TUN / 多协议实时可审计预览）")
         else:
             cfg, warnings = generate_xray_config(
                 node=node,
@@ -2434,9 +2520,6 @@ class MainWindow(QMainWindow):
         if idx_hk >= 0:
             self._hotkey_combo.setCurrentIndex(idx_hk)
 
-        idx_eng = self._tun_engine_combo.findData(self._settings.tun_engine)
-        if idx_eng >= 0:
-            self._tun_engine_combo.setCurrentIndex(idx_eng)
         self._tun_iface_edit.setText(self._settings.tun_interface_name)
         self._tun_mtu_spin.setValue(int(self._settings.tun_mtu))
 
@@ -2500,13 +2583,14 @@ class MainWindow(QMainWindow):
         self._uptime_pill.setText(dur)
         pid = self._runner.pid
         if pid:
-            self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", f"已运行 {dur}")
+            sub_txt = f"{self._last_watchdog_status} · {dur}" if self._last_watchdog_status else f"已运行 {dur}"
+            self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", sub_txt)
 
     def _poll_traffic_async(self) -> None:
         if not self._runner.is_running or self._traffic_polling:
             return
         if self._runner.active_core_name == "xray":
-            assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
+            assets = self._get_assets()
             if not assets.xray_exists:
                 return
             self._traffic_polling = True
@@ -2862,60 +2946,97 @@ class MainWindow(QMainWindow):
             _i18n_retranslate(self, "en")
         QMessageBox.warning(self, "软件更新", msg.replace("软件更新：", ""))
 
+    # ------------------------------------------------------------------
+    # 连接 / 断开：全部耗时动作（停核心、端口预检、启动核心、等端口、netsh 防火墙、
+    # 系统代理注册表写入）都在后台线程执行，界面线程只做校验、状态与弹窗，永不阻塞。
+    # ------------------------------------------------------------------
+    def _run_bg(self, work, done=None, name: str = "bg-task") -> None:
+        """后台执行 work()；结果经信号回到界面线程调用 done(result, error)。"""
+        def _t() -> None:
+            res, err = None, None
+            try:
+                res = work()
+            except Exception as exc:  # noqa: BLE001
+                err = exc
+            if done is not None:
+                self._signals.ui_call.emit(lambda: done(res, err))
+
+        threading.Thread(target=_t, daemon=True, name=name).start()
+
+    def _conn_button_busy_text(self) -> str:
+        return "断开中…" if self._conn_op_kind == "disconnect" else "连接中…"
+
     def _toggle_connection(self) -> None:
-        # 点击立刻有反馈：先把按钮切到「连接中…/断开中…」并禁用防连点，
-        # 下一帧再执行原有连接/断开逻辑，避免核心启动的同步耗时让界面像没反应。
-        if getattr(self, "_toggle_busy", False):
+        # 点击立刻反馈：按钮置为「连接中…/断开中…」并禁用防连点；真正的工作在后台线程。
+        if self._conn_op_busy:
             return
-        self._toggle_busy = True
         disconnecting = (self._runner.is_running or self._reconnecting_state
                          or self._kill_switch.is_armed)
+        started = (self._disconnect_vpn(user_initiated=True) if disconnecting
+                   else self._connect_vpn(is_retry=False))
+        if not started:
+            self._after_conn_op()
+
+    def _set_conn_button_busy(self, busy: bool) -> None:
         btn = getattr(self, "_connect_btn", None)
-        if btn is not None:
-            btn.setText("断开中…" if disconnecting else "连接中…")
-            btn.setEnabled(False)
-            if getattr(self, "_lang", "zh") == "en":
-                _i18n_retranslate(self, "en")
+        if btn is None:
+            return
+        btn.setEnabled(not busy)
+        if busy:
+            btn.setText(self._conn_button_busy_text())
+        if getattr(self, "_lang", "zh") == "en":
+            _i18n_retranslate(self, "en")
 
-        def _run() -> None:
-            try:
-                if disconnecting:
-                    self._disconnect_vpn(user_initiated=True)
-                else:
-                    self._connect_vpn(is_retry=False)
-            finally:
-                self._toggle_busy = False
-                if btn is not None:
-                    btn.setEnabled(True)
-                # 状态以真实运行态为准刷新按钮文案（EN 模式随后再译）
-                self._refresh_dashboard()
-                if getattr(self, "_lang", "zh") == "en":
-                    _i18n_retranslate(self, "en")
+    def _begin_conn_op(self, kind: str) -> None:
+        self._conn_op_busy = True
+        self._conn_op_kind = kind
+        self._set_conn_button_busy(True)
 
-        QTimer.singleShot(0, _run)
+    def _after_conn_op(self) -> None:
+        """一次连接/断开操作收尾：解除按钮禁用、刷新状态、执行排队的重连/断开请求。"""
+        self._conn_op_busy = False
+        self._conn_op_kind = ""
+        self._set_conn_button_busy(False)
+        self._refresh_dashboard()
+        if getattr(self, "_lang", "zh") == "en":
+            _i18n_retranslate(self, "en")
+        if self._shutdown_done:
+            return
+        if self._pending_disconnect:
+            self._pending_disconnect = False
+            self._pending_connect = False
+            QTimer.singleShot(0, lambda: self._disconnect_vpn(user_initiated=True))
+        elif self._pending_connect:
+            self._pending_connect = False
+            QTimer.singleShot(0, lambda: self._connect_vpn(is_retry=False))
 
-    def _connect_vpn(self, is_retry: bool = False) -> None:
+    def _connect_vpn(self, is_retry: bool = False) -> bool:
+        """界面线程：校验 + 生成配置，然后交给后台线程执行。返回是否已启动后台连接。"""
+        if self._conn_op_busy:
+            # 正在连接/断开：排队，操作结束后以最新设置重连一次
+            self._pending_connect = True
+            return False
         node = self._get_selected_node()
         if node is None:
             if not is_retry:
                 QMessageBox.warning(self, "未选择节点", "请先在「节点与订阅」中添加或导入节点。")
-            return
+            return False
         if node.is_placeholder():
             if not is_retry:
                 QMessageBox.warning(self, "示例节点", "当前节点为示例节点，请先导入或编辑节点。")
-            return
+            return False
 
         errors = node.validate()
         if errors:
             if not is_retry:
                 QMessageBox.warning(self, "节点配置无效", "\n".join(f"• {e}" for e in errors))
-            return
+            return False
 
-        assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
+        assets = self._get_assets(force=True)
         # TUN 模式统一走 sing-box 核心：Xray 原生 TUN 在 Windows 上会绑定全部临时
         # UDP 端口导致内存 ~1GB；sing-box TUN 实测 <100MB 且真正接管路由。
         need_core = node.required_core()
-        if self._settings.tun_enabled and self._settings.get_tun_engine() == TunEngine.XRAY_TUN:
+        if self._settings.tun_enabled:
             need_core = "sing-box"
         binary_path = assets.singbox_path if need_core == "sing-box" else assets.xray_path
         if not binary_path.is_file():
@@ -2940,23 +3061,7 @@ class MainWindow(QMainWindow):
                         f"未找到 {need_core} 核心",
                         f"协议 {node.get_protocol().badge} 需要 {need_core} 核心，但未找到：\n{binary_path}",
                     )
-            return
-
-        # 停止旧实例后再进行端口占用预检
-        self._tun_runner.stop()
-        self._tun_active = False
-        self._runner.stop()
-
-        listen_bind = "0.0.0.0" if self._settings.lan_share_enabled else "127.0.0.1"
-        for pname, pnum in (("HTTP", self._settings.http_port), ("SOCKS5", self._settings.socks_port)):
-            if not check_port_available(listen_bind, pnum):
-                msg = f"本地 {pname} 端口 {pnum} 已被其他程序占用，请在「偏好设置」更换端口。"
-                self._cleanup_failed_connection(msg)
-                if is_retry:
-                    self._handle_retry_failure(msg)
-                else:
-                    QMessageBox.warning(self, "端口冲突", msg)
-                return
+            return False
 
         self._stats_collector.reset_session()
         up_t, down_t = self._stats_collector.get_persisted_totals()
@@ -2966,15 +3071,17 @@ class MainWindow(QMainWindow):
         if q_pre.level.value == "tripped" and self._settings.get_breaker_action() == BreakerAction.DISCONNECT:
             if not is_retry:
                 QMessageBox.warning(self, "流量限额", "已达到流量上限，请清零统计或提高限额。")
-            return
+            return False
+
+        if not is_retry:
+            self._runner.reset_watchdog_session()
+            self._last_watchdog_status = ""
 
         use_native_tun = False
-        use_tun2socks = False
         if self._settings.tun_enabled:
-            readiness = check_tun_readiness(self._settings, assets)
+            readiness = check_tun_readiness(self._settings, assets, admin_override=self._is_admin_fast())
             if readiness.ready:
-                use_native_tun = readiness.engine == TunEngine.XRAY_TUN
-                use_tun2socks = readiness.engine == TunEngine.TUN2SOCKS
+                use_native_tun = True
             else:
                 self._log_store.append(f"TUN 模式未就绪，已回退普通代理：{readiness.reason}", source="CLIENT", level="WARN")
 
@@ -3003,95 +3110,161 @@ class MainWindow(QMainWindow):
         for w in warnings:
             self._log_store.append(w, source="CLIENT", level="WARN")
 
+        ctx = {
+            "is_retry": is_retry,
+            "node": node,
+            "need_core": need_core,
+            "binary_path": binary_path,
+            "asset_dir": assets.asset_dir,
+            "config": config,
+            "use_native_tun": use_native_tun,
+            "listen_bind": "0.0.0.0" if self._settings.lan_share_enabled else "127.0.0.1",
+            "ports": (("HTTP", self._settings.http_port), ("SOCKS5", self._settings.socks_port)),
+            "http_port": int(self._settings.http_port),
+            "wd_enabled": bool(self._settings.memory_watchdog_enabled),
+            "wd_mb": int(self._settings.memory_watchdog_threshold_mb),
+            "ks_enabled": bool(self._settings.kill_switch_enabled),
+            "ks_iface": self._settings.tun_interface_name if use_native_tun else "",
+            "node_addr": str(getattr(node, "address", "") or ""),
+            "auto_proxy": bool(self._settings.auto_enable_system_proxy),
+        }
+        self._tun_active = False
+        self._begin_conn_op("connect")
+        self._set_conn_state(ConnectionState.RECONNECTING if (is_retry or self._reconnecting_state)
+                             else ConnectionState.CONNECTING)
+        self._conn_thread = threading.Thread(
+            target=self._connect_worker, args=(ctx,), daemon=True, name="vpn-connect")
+        self._conn_thread.start()
+        return True
+
+    def _connect_worker(self, c: dict) -> None:
+        """后台线程：停旧核心、端口预检、启核心、等端口、武装 Kill Switch、开系统代理。"""
+        res: dict = {"ok": False, "ctx": c, "stage": "", "reason": ""}
         try:
-            self._runner.memory_watchdog_enabled = bool(self._settings.memory_watchdog_enabled)
-            self._runner.memory_watchdog_threshold_mb = int(self._settings.memory_watchdog_threshold_mb)
-            self._runner.start(binary_path, assets.asset_dir, config, core_name=need_core)
-            if use_tun2socks:
-                self._tun_runner.start(
-                    assets.tun2socks_path,
-                    self._settings.tun_interface_name,
-                    self._settings.socks_port,
-                    self._settings.tun_mtu,
-                )
-                self._tun_active = True
-            elif use_native_tun:
-                self._tun_active = True
-        except Exception as exc:
-            code, title, advice = self._cleanup_failed_connection(f"启动 {need_core} 失败：{exc}")
-            if is_retry:
-                self._handle_retry_failure(f"[{code}] {title}")
+            if self._shutdown_done:
+                res["stage"] = "aborted"
             else:
-                QMessageBox.critical(self, "启动失败", f"[{code}] {title}\n{advice}")
-            return
+                self._runner.stop()
+                res = self._connect_steps(c, res)
+        except Exception as exc:  # noqa: BLE001
+            res.update(ok=False, stage="start", reason=f"启动 {c['need_core']} 失败：{exc}")
+            try:
+                self._runner.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self._signals.connect_done.emit(res)
 
+    def _connect_steps(self, c: dict, res: dict) -> dict:
+        for pname, pnum in c["ports"]:
+            if not check_port_available(c["listen_bind"], pnum):
+                res.update(stage="port",
+                           reason=f"本地 {pname} 端口 {pnum} 已被其他程序占用，请在「偏好设置」更换端口。")
+                return res
+        self._runner.memory_watchdog_enabled = c["wd_enabled"]
+        self._runner.memory_watchdog_threshold_mb = c["wd_mb"]
+        try:
+            self._runner.start(c["binary_path"], c["asset_dir"], c["config"], core_name=c["need_core"])
+        except Exception as exc:  # noqa: BLE001
+            self._runner.stop()
+            res.update(stage="start", reason=f"启动 {c['need_core']} 失败：{exc}")
+            return res
         # 核心真起来才算已连接，起不来立刻清理+人话原因，禁止假装已连接
-        if not self._wait_core_ready(timeout_sec=5.0):
-            code, title, advice = self._cleanup_failed_connection("核心进程启动后立即退出或本地端口未监听（超时）")
-            if is_retry:
-                self._handle_retry_failure(f"[{code}] {title}")
-            else:
-                QMessageBox.critical(self, "连接失败", f"[{code}] {title}\n{advice}")
-            return
-
-        self._reconnecting_state = False
-        self._reconnect.mark_user_connected()
-        self._auto_switch.reset()
-        self._connected_at = time.monotonic()
-        self._uptime_timer.start()
-        self._traffic_timer.start()
-        if self._settings.auto_switch_enabled:
-            self._auto_switch_timer.setInterval(max(15, self._settings.auto_switch_interval_sec) * 1000)
-            self._auto_switch_timer.start()
-
-        if self._settings.kill_switch_enabled:
+        if not wait_local_port(c["http_port"], 5.0, is_alive=lambda: self._runner.is_running):
+            self._runner.stop()
+            res.update(stage="ready", reason="核心进程启动后立即退出或本地端口未监听（超时）")
+            return res
+        if c["ks_enabled"]:
             ok_ks, ks_msg = self._kill_switch.arm(
-                binary_path,
-                node_address=str(getattr(node, "address", "") or ""),
-                tun_interface_name=self._settings.tun_interface_name if self._tun_active else "",
-            )
-            self._log_store.append(ks_msg, source="CLIENT", level="INFO" if ok_ks else "ERROR")
+                c["binary_path"], node_address=c["node_addr"], tun_interface_name=c["ks_iface"])
+            res["ks_msg"], res["ks_ok"] = ks_msg, ok_ks
             if not ok_ks:
                 # Kill Switch 开着却武装失败：中止连接，绝不假装受保护。
-                self._uptime_timer.stop()
-                self._traffic_timer.stop()
-                self._auto_switch_timer.stop()
-                self._connected_at = None
-                self._cleanup_failed_connection(f"Kill Switch 武装失败，已中止连接防泄漏：{ks_msg}")
+                self._runner.stop()
+                res.update(stage="ks", reason=f"Kill Switch 武装失败，已中止连接防泄漏：{ks_msg}")
+                return res
+        if c["auto_proxy"]:
+            res["proxy_msg"] = self._proxy_manager.enable("127.0.0.1", c["http_port"])
+        res.update(ok=True, stage="done")
+        return res
+
+    def _on_connect_done(self, res: dict) -> None:
+        """界面线程：根据后台结果更新状态、弹窗、安排重连。"""
+        c = res["ctx"]
+        node = c["node"]
+        is_retry = c["is_retry"]
+        try:
+            stage = res.get("stage", "")
+            if stage == "aborted":
+                return
+            if "ks_msg" in res:
+                self._log_store.append(res["ks_msg"], source="CLIENT",
+                                       level="INFO" if res.get("ks_ok") else "ERROR")
+            if res.get("ok"):
+                if res.get("proxy_msg"):
+                    self._log_store.append(res["proxy_msg"], source="CLIENT", level="INFO")
+                self._tun_active = bool(c["use_native_tun"])
+                self._reconnecting_state = False
+                self._reconnect.mark_user_connected()
+                self._auto_switch.reset()
+                self._connected_at = time.monotonic()
+                self._uptime_timer.start()
+                self._traffic_timer.start()
+                if self._settings.auto_switch_enabled:
+                    self._auto_switch_timer.setInterval(max(15, self._settings.auto_switch_interval_sec) * 1000)
+                    self._auto_switch_timer.start()
+                self._log_store.append(
+                    f"已通过 {c['need_core']} 连接 [{node.get_protocol().badge}] {node.name} ({node.address}:{node.port}) · "
+                    f"调度：{self._settings.get_pool_strategy().label}",
+                    source="CLIENT", level="INFO",
+                )
+                self._tun_tracker.reset()
+                self._set_conn_state(ConnectionState.CONNECTED)
+                self._refresh_dashboard()
+                self._refresh_security_page()
+                self._refresh_audit_json()
+                return
+
+            reason = res.get("reason", "")
+            self._uptime_timer.stop()
+            self._traffic_timer.stop()
+            self._auto_switch_timer.stop()
+            self._connected_at = None
+            if stage == "ks":
+                self._cleanup_failed_connection(reason)
                 if is_retry:
                     self._reconnecting_state = True
-                    self._handle_retry_failure(ks_msg)
+                    self._handle_retry_failure(res.get("ks_msg", reason))
                 else:
                     QMessageBox.critical(
                         self,
                         "Kill Switch 武装失败",
-                        ks_msg + "\n\n已中止本次连接，避免在无断线保护状态下明文泄漏。"
+                        res.get("ks_msg", reason) + "\n\n已中止本次连接，避免在无断线保护状态下明文泄漏。"
                         "请以管理员身份运行，或在「安全与备份」关闭 Kill Switch 后再连接。",
                     )
                 self._refresh_dashboard()
                 self._refresh_security_page()
                 return
+            code, title, advice = self._cleanup_failed_connection(reason)
+            if is_retry:
+                self._handle_retry_failure(reason if stage == "port" else f"[{code}] {title}")
+            elif stage == "port":
+                QMessageBox.warning(self, "端口冲突", reason)
+            elif stage == "start":
+                QMessageBox.critical(self, "启动失败", f"[{code}] {title}\n{advice}")
+            else:
+                QMessageBox.critical(self, "连接失败", f"[{code}] {title}\n{advice}")
+        finally:
+            self._after_conn_op()
 
-        if self._settings.auto_enable_system_proxy:
-            self._log_store.append(self._proxy_manager.enable("127.0.0.1", self._settings.http_port), source="CLIENT", level="INFO")
-
-        self._log_store.append(
-            f"已通过 {need_core} 连接 [{node.get_protocol().badge}] {node.name} ({node.address}:{node.port}) · "
-            f"调度：{self._settings.get_pool_strategy().label}",
-            source="CLIENT",
-            level="INFO",
-        )
-        self._tun_tracker.reset()
-        self._set_conn_state(ConnectionState.CONNECTED)
-        self._refresh_dashboard()
-        self._refresh_security_page()
-        self._refresh_audit_json()
-
-    def _disconnect_vpn(self, user_initiated: bool = True) -> None:
+    def _disconnect_vpn(self, user_initiated: bool = True) -> bool:
+        """界面线程：立即更新状态；停核心/解除防火墙/关系统代理放到后台线程。"""
         if user_initiated:
             self._reconnect.mark_user_disconnected()
             self._reconnect_generation += 1
             self._reconnecting_state = False
+            self._pending_connect = False
+            self._runner.reset_watchdog_session()
+            self._last_watchdog_status = ""
 
         self._uptime_timer.stop()
         self._traffic_timer.stop()
@@ -3103,32 +3276,63 @@ class MainWindow(QMainWindow):
         up_t, down_t = self._stats_collector.get_persisted_totals()
         self._store.save_traffic_totals(up_t, down_t)
 
-        if user_initiated:
-            # 手动断开必须放行：即使 is_armed 标记丢了也要探测残留并解除，
-            # 否则浏览器/其他 VPN 全被防火墙挡住（2026-12-23 实机事故）。
-            msg = self._kill_switch.disarm()
-            self._log_store.append(msg, source="CLIENT",
-                                   level="ERROR" if "失败" in msg else "INFO")
-        if self._proxy_manager.is_enabled_by_app:
-            self._log_store.append(self._proxy_manager.disable(), source="CLIENT", level="INFO")
+        if self._conn_op_busy:
+            # 连接中被要求断开：排队，连接线程结束后立刻断开（不丢请求、不并发动系统状态）
+            if user_initiated:
+                self._pending_disconnect = True
+            return False
+        self._begin_conn_op("disconnect")
+        self._conn_thread = threading.Thread(
+            target=self._disconnect_worker, args=(user_initiated,), daemon=True, name="vpn-disconnect")
+        self._conn_thread.start()
+        return True
 
-        self._tun_runner.stop()
-        self._tun_active = False
-        self._runner.stop()
-        self._set_conn_state(ConnectionState.DISCONNECTED)
-        self._refresh_dashboard()
-        self._refresh_security_page()
+    def _disconnect_worker(self, user_initiated: bool) -> None:
+        res: dict = {"msgs": []}
+        try:
+            if user_initiated:
+                # 手动断开必须放行：即使 is_armed 标记丢了也要探测残留并解除，
+                # 否则浏览器/其他 VPN 全被防火墙挡住（2026-12-23 实机事故）。
+                res["msgs"].append(self._kill_switch.disarm())
+            if self._proxy_manager.is_enabled_by_app:
+                res["msgs"].append(self._proxy_manager.disable())
+        except Exception as exc:  # noqa: BLE001
+            res["msgs"].append(f"断开清理异常：{exc}（失败）")
+        try:
+            self._runner.stop()
+        except Exception as exc:  # noqa: BLE001
+            res["msgs"].append(f"停止核心异常：{exc}（失败）")
+        self._signals.disconnect_done.emit(res)
+
+    def _on_disconnect_done(self, res: dict) -> None:
+        try:
+            for msg in res.get("msgs", []):
+                self._log_store.append(msg, source="CLIENT", level="ERROR" if "失败" in msg else "INFO")
+            self._tun_active = False
+            self._set_conn_state(ConnectionState.DISCONNECTED)
+            self._refresh_security_page()
+        finally:
+            self._after_conn_op()
 
     def _on_xray_unexpected_exit_ui(self, returncode: int) -> None:
+        if self._shutdown_done:
+            return
+        if self._conn_op_busy and self._conn_op_kind in ("connect", "disconnect"):
+            # 连接/断开进行中：核心退出由该操作自己上报并清理（避免首次连接失败又触发自动重连循环）。
+            return
+        if self._conn_state == ConnectionState.FAILED:
+            return
         self._uptime_timer.stop()
         self._traffic_timer.stop()
         self._auto_switch_timer.stop()
         self._connected_at = None
-        self._tun_runner.stop()
         self._tun_active = False
 
         if self._proxy_manager.is_enabled_by_app:
-            self._log_store.append(self._proxy_manager.disable(), source="CLIENT", level="WARN")
+            self._run_bg(self._proxy_manager.disable,
+                         lambda m, e: self._log_store.append(str(m if e is None else f"系统代理恢复失败：{e}"),
+                                                             source="CLIENT", level="WARN"),
+                         name="proxy-disable")
 
         if self._schedule_reconnect():
             return
@@ -3191,20 +3395,44 @@ class MainWindow(QMainWindow):
         if checked:
             if self._runner.is_running and self._runner.active_binary_path is not None:
                 _node = self._get_selected_node()
-                ok, msg = self._kill_switch.arm(
-                    self._runner.active_binary_path,
-                    node_address=str(getattr(_node, "address", "") or "") if _node else "",
-                    tun_interface_name=self._settings.tun_interface_name if self._tun_active else "",
-                )
-                self._log_store.append(msg, source="CLIENT", level="INFO" if ok else "WARN")
-                if not ok:
-                    self._settings.kill_switch_enabled = False
-                    self._store.save_settings(self._settings)
-                    QMessageBox.warning(self, "断线保护", msg)
-            else:
-                self._log_store.append("已预约 Kill Switch：连接节点后自动激活防火墙规则。", source="CLIENT", level="INFO")
+                bin_path = self._runner.active_binary_path
+                node_addr = str(getattr(_node, "address", "") or "") if _node else ""
+                iface = self._settings.tun_interface_name if self._tun_active else ""
+
+                def work():
+                    return self._kill_switch.arm(bin_path, node_address=node_addr, tun_interface_name=iface)
+
+                def done(res, err):
+                    ok, msg = (False, f"Kill Switch 武装异常：{err}") if err else res
+                    self._log_store.append(msg, source="CLIENT", level="INFO" if ok else "WARN")
+                    if not ok:
+                        self._settings.kill_switch_enabled = False
+                        self._store.save_settings(self._settings)
+                        QMessageBox.warning(self, "断线保护", msg)
+                    self._refresh_dashboard()
+                    self._refresh_security_page()
+
+                self._ks_switch.setEnabled(False)
+
+                def done_arm(res, err):
+                    self._ks_switch.setEnabled(True)
+                    done(res, err)
+
+                self._run_bg(work, done_arm, name="killswitch-arm")
+                return
+            self._log_store.append("已预约 Kill Switch：连接节点后自动激活防火墙规则。", source="CLIENT", level="INFO")
         else:
-            self._log_store.append(self._kill_switch.disarm(), source="CLIENT", level="INFO")
+            self._ks_switch.setEnabled(False)
+
+            def done_off(res, err):
+                self._ks_switch.setEnabled(True)
+                self._log_store.append(res if err is None else f"解除 Kill Switch 异常：{err}（失败）",
+                                       source="CLIENT", level="INFO" if err is None else "ERROR")
+                self._refresh_dashboard()
+                self._refresh_security_page()
+
+            self._run_bg(self._kill_switch.disarm, done_off, name="killswitch-disarm")
+            return
         self._refresh_dashboard()
         self._refresh_security_page()
 
@@ -3220,14 +3448,17 @@ class MainWindow(QMainWindow):
         blk_v6 = self._block_ipv6_chk.isChecked()
 
         def worker() -> None:
-            rep = run_dns_leak_test(
-                dns_anti_leak_enabled=anti_leak,
-                proxy_running=running,
-                proxy_host="127.0.0.1",
-                proxy_port=http_port,
-                tun_active=tun_on,
-                block_ipv6_leak=blk_v6,
-            )
+            try:
+                rep = run_dns_leak_test(
+                    dns_anti_leak_enabled=anti_leak,
+                    proxy_running=running,
+                    proxy_host="127.0.0.1",
+                    proxy_port=http_port,
+                    tun_active=tun_on,
+                    block_ipv6_leak=blk_v6,
+                )
+            except Exception as exc:  # noqa: BLE001
+                rep = DnsLeakReport(status="LEAK_RISK", summary=f"检测异常：{exc}", proxy_doh_ok=False)
             self._signals.dns_leak_ready.emit(rep)
 
         threading.Thread(target=worker, daemon=True, name="dns-leak-test").start()
@@ -3289,10 +3520,17 @@ class MainWindow(QMainWindow):
                 return
             master_pwd = pwd
 
-        if self._settings.auto_backup_enabled:
-            self._backup_manager.create_backup(note="切换配置加密前自动备份")
+        btn = getattr(self, "_apply_enc_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+            btn.setText("加密中…")
+        do_backup = bool(self._settings.auto_backup_enabled)
+        nodes_snap = list(self._nodes)
+        subs_snap = list(self._subscriptions)
 
-        try:
+        def work():
+            if do_backup:
+                self._backup_manager.create_backup(note="切换配置加密前自动备份")
             if mode == "plain":
                 self._store.configure_encryption(enabled=False)
                 self._settings.encrypt_config_enabled = False
@@ -3300,28 +3538,45 @@ class MainWindow(QMainWindow):
                 self._store.configure_encryption(enabled=True, mode=mode, master_password=master_pwd)
                 self._settings.encrypt_config_enabled = True
                 self._settings.encrypt_mode = mode
-
-            # 立即用新加密策略重落盘节点与订阅文件
-            self._store.save_nodes(self._nodes)
-            self._store.save_subscriptions(self._subscriptions)
+            self._store.save_nodes(nodes_snap)
+            self._store.save_subscriptions(subs_snap)
             self._store.save_settings(self._settings)
-        except CryptoStorageError as exc:
-            QMessageBox.critical(self, "加密失败", str(exc))
-            return
 
-        self._log_store.append(f"本地配置加密策略已更新：{mode.upper()}", source="CLIENT", level="INFO")
-        self._refresh_security_page()
-        QMessageBox.information(self, "加密策略已生效", f"节点与订阅文件已按 {mode.upper()} 模式保存。")
+        def done(_res, err):
+            if btn is not None:
+                btn.setEnabled(True)
+                btn.setText("应用加密策略")
+            if err is not None:
+                QMessageBox.critical(self, "加密失败", str(err))
+                return
+            self._log_store.append(f"本地配置加密策略已更新：{mode.upper()}", source="CLIENT", level="INFO")
+            self._refresh_security_page()
+            QMessageBox.information(self, "加密策略已生效", f"节点与订阅文件已按 {mode.upper()} 模式保存。")
+
+        self._run_bg(work, done, name="apply-encryption")
 
     def _on_auto_backup_toggled(self, checked: bool) -> None:
         self._settings.auto_backup_enabled = checked
         self._store.save_settings(self._settings)
 
     def _create_manual_backup(self) -> None:
-        info = self._backup_manager.create_backup(note="用户手动备份")
-        self._log_store.append(f"已创建配置备份：{info.filename}（{info.file_count} 个文件）", source="CLIENT", level="INFO")
-        self._refresh_backup_table()
-        QMessageBox.information(self, "备份成功", f"已创建完整配置备份：\n{info.path}")
+        btn = getattr(self, "_bak_now_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+            btn.setText("备份中…")
+
+        def done(info, err):
+            if btn is not None:
+                btn.setEnabled(True)
+                btn.setText("立即创建备份")
+            if err is not None:
+                QMessageBox.warning(self, "备份失败", str(err))
+                return
+            self._log_store.append(f"已创建配置备份：{info.filename}（{info.file_count} 个文件）", source="CLIENT", level="INFO")
+            self._refresh_backup_table()
+            QMessageBox.information(self, "备份成功", f"已创建完整配置备份：\n{info.path}")
+
+        self._run_bg(lambda: self._backup_manager.create_backup(note="用户手动备份"), done, name="manual-backup")
 
     def _selected_backup(self) -> BackupInfo | None:
         r = self._backup_table.currentRow()
@@ -3332,11 +3587,25 @@ class MainWindow(QMainWindow):
         if item is None:
             QMessageBox.information(self, "提示", "请先选中一条备份记录。")
             return
-        ok, msg = self._backup_manager.verify_backup(item.path)
-        if ok:
-            QMessageBox.information(self, "完整性校验通过", msg)
-        else:
-            QMessageBox.warning(self, "校验失败", msg)
+        btn = getattr(self, "_verify_bak_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+            btn.setText("校验中…")
+
+        def done(res, err):
+            if btn is not None:
+                btn.setEnabled(True)
+                btn.setText("校验 SHA-256 完整性")
+            if err is not None:
+                QMessageBox.warning(self, "校验失败", str(err))
+                return
+            ok, msg = res
+            if ok:
+                QMessageBox.information(self, "完整性校验通过", msg)
+            else:
+                QMessageBox.warning(self, "校验失败", msg)
+
+        self._run_bg(lambda p=item.path: self._backup_manager.verify_backup(p), done, name="verify-backup")
 
     def _restore_selected_backup(self) -> None:
         item = self._selected_backup()
@@ -3345,17 +3614,27 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, "确认恢复", f"确定从 {item.filename} 恢复全部配置吗？（恢复前会自动创建安全快照）") != QMessageBox.StandardButton.Yes:
             return
-        try:
-            msg = self._backup_manager.restore_backup(item.path, create_safety_snapshot=True)
+        btn = getattr(self, "_restore_bak_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+            btn.setText("恢复中…")
+
+        def done(msg, err):
+            if btn is not None:
+                btn.setEnabled(True)
+                btn.setText("一键恢复选中备份")
+            if err is not None:
+                QMessageBox.critical(self, "恢复失败", str(err))
+                return
             self._settings = self._store.load_settings()
             self._nodes = self._store.load_nodes()
             self._subscriptions = self._store.load_subscriptions()
             self._rule_subs = self._store.load_rule_subscriptions()
-            self._log_store.append(msg, source="CLIENT", level="INFO")
+            self._log_store.append(str(msg), source="CLIENT", level="INFO")
             self._refresh_all_views()
-            QMessageBox.information(self, "恢复成功", msg)
-        except Exception as exc:
-            QMessageBox.critical(self, "恢复失败", str(exc))
+            QMessageBox.information(self, "恢复成功", str(msg))
+
+        self._run_bg(lambda p=item.path: self._backup_manager.restore_backup(p, create_safety_snapshot=True), done, name="restore-backup")
 
     def _delete_selected_backup(self) -> None:
         item = self._selected_backup()
@@ -3372,7 +3651,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "未识别到有效节点", f"从{source_label}未解析到支持的协议链接（跳过 {skipped} 项）。")
             return
         if self._settings.auto_backup_enabled:
-            self._backup_manager.create_backup(note=f"{source_label}前自动备份")
+            self._run_bg(
+                lambda lbl=source_label: self._backup_manager.create_backup(note=f"{lbl}前自动备份"),
+                lambda _r, _e: self._refresh_backup_table(),
+                name="import-auto-backup",
+            )
         had_only_placeholder = len(self._nodes) == 1 and self._nodes[0].is_placeholder()
         self._nodes.extend(new_nodes)
         if had_only_placeholder or not self._get_selected_node():
@@ -3395,74 +3678,107 @@ class MainWindow(QMainWindow):
         nodes, skipped = parse_clipboard_nodes(clip_text)
         self._import_parsed_nodes(nodes, skipped, "剪贴板")
 
+    def _set_qr_scan_busy(self, busy: bool) -> None:
+        self._qr_scan_busy = busy
+        btn = getattr(self, "_scan_btn", None)
+        if btn is not None:
+            btn.setEnabled(not busy)
+            btn.setText("扫码识别中…" if busy else "扫一扫导入")
+
     def _scan_qr_from_screen(self) -> None:
-        """截取当前主屏幕画面，在本地内存/临时文件离线解码二维码，用完立即销毁截图。"""
+        """截取当前主屏幕画面，后台离线解码二维码，用完立即销毁临时截图，绝不阻塞 UI。"""
+        if self._qr_scan_busy:
+            return
         screen = QApplication.primaryScreen()
         if screen is None:
             QMessageBox.warning(self, "截屏失败", "未检测到可用屏幕。")
             return
 
-        # 截屏前短暂隐藏本窗口，避免遮挡桌面上的节点二维码
+        self._set_qr_scan_busy(True)
         was_visible = self.isVisible()
         if was_visible:
             self.hide()
-            QApplication.processEvents()
-            time.sleep(0.18)
 
-        tmp_path: Path | None = None
-        try:
-            pixmap = screen.grabWindow(0)
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-                tmp_path = Path(tf.name)
-            pixmap.save(str(tmp_path), "PNG")
-            decoded_texts = decode_qr_from_image_file(tmp_path)
-        except QrScanError as exc:
-            QMessageBox.warning(self, "屏幕扫码失败", str(exc))
-            return
-        finally:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        def _grab_and_decode() -> None:
+            tmp_path: Path | None = None
+            try:
+                pixmap = screen.grabWindow(0)
+                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                    tmp_path = Path(tf.name)
+                pixmap.save(str(tmp_path), "PNG")
+            except Exception as exc:  # noqa: BLE001
+                if was_visible:
+                    self.showNormal()
+                    self.raise_()
+                self._set_qr_scan_busy(False)
+                QMessageBox.warning(self, "屏幕扫码失败", str(exc))
+                return
             if was_visible:
                 self.showNormal()
                 self.raise_()
 
-        if not decoded_texts:
-            QMessageBox.information(self, "未检测到二维码", "当前屏幕画面中未识别到清晰的节点二维码，请将二维码放大后重试。")
-            return
-        nodes, skipped = parse_clipboard_nodes("\n".join(decoded_texts))
-        self._import_parsed_nodes(nodes, skipped, "屏幕扫一扫")
+            def work(p: Path = tmp_path):
+                try:
+                    return decode_qr_from_image_file(p)
+                finally:
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+            def done(decoded_texts, err):
+                self._set_qr_scan_busy(False)
+                if err is not None:
+                    QMessageBox.warning(self, "屏幕扫码失败", str(err))
+                    return
+                if not decoded_texts:
+                    QMessageBox.information(self, "未检测到二维码", "当前屏幕画面中未识别到清晰的节点二维码，请将二维码放大后重试。")
+                    return
+                nodes, skipped = parse_clipboard_nodes("\n".join(decoded_texts))
+                self._import_parsed_nodes(nodes, skipped, "屏幕扫一扫")
+
+            self._run_bg(work, done, name="screen-qr-decode")
+
+        QTimer.singleShot(180 if was_visible else 0, _grab_and_decode)
 
     def _scan_qr_from_image_file(self) -> None:
+        if self._qr_scan_busy:
+            return
         path, _ = QFileDialog.getOpenFileName(self, "选择节点二维码图片", "", "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp)")
         if not path:
             return
-        try:
-            decoded_texts = decode_qr_from_image_file(Path(path))
-        except QrScanError as exc:
-            QMessageBox.warning(self, "图片扫码失败", str(exc))
-            return
-        if not decoded_texts:
-            QMessageBox.information(self, "未检测到二维码", "图片中未识别到有效二维码。")
-            return
-        nodes, skipped = parse_clipboard_nodes("\n".join(decoded_texts))
-        self._import_parsed_nodes(nodes, skipped, "二维码图片")
+        self._set_qr_scan_busy(True)
+
+        def done(decoded_texts, err):
+            self._set_qr_scan_busy(False)
+            if err is not None:
+                QMessageBox.warning(self, "图片扫码失败", str(err))
+                return
+            if not decoded_texts:
+                QMessageBox.information(self, "未检测到二维码", "图片中未识别到有效二维码。")
+                return
+            nodes, skipped = parse_clipboard_nodes("\n".join(decoded_texts))
+            self._import_parsed_nodes(nodes, skipped, "二维码图片")
+
+        self._run_bg(lambda p=Path(path): decode_qr_from_image_file(p), done, name="file-qr-decode")
 
     def _scan_qr_from_camera(self) -> None:
+        if self._qr_scan_busy:
+            return
+        self._set_qr_scan_busy(True)
         self._log_store.append("正在开启本机摄像头扫描节点二维码（最长 12 秒，纯离线本地识别）...", source="CLIENT", level="INFO")
 
         def worker() -> None:
             try:
                 texts = decode_qr_from_camera(timeout_seconds=12.0)
                 self._signals.camera_qr_ready.emit(texts, "")
-            except QrScanError as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._signals.camera_qr_ready.emit([], str(exc))
 
         threading.Thread(target=worker, daemon=True, name="camera-qr-scan").start()
 
     def _on_camera_qr_ready_ui(self, texts: list[str], error: str) -> None:
+        self._set_qr_scan_busy(False)
         if error:
             QMessageBox.warning(self, "摄像头扫码提示", error)
             return
@@ -3532,8 +3848,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _on_tun_toggled(self, checked: bool) -> None:
         if checked:
-            assets = inspect_assets(self._paths.app_dir, self._settings.xray_binary_path, self._settings.singbox_binary_path)
-            r = check_tun_readiness(self._settings, assets)
+            assets = self._get_assets(force=True)
+            r = check_tun_readiness(self._settings, assets, admin_override=self._is_admin_fast())
             if not r.is_admin and sys.platform == "win32":
                 self._tun_switch.set_checked_silently(False)
                 if QMessageBox.question(self, "需要管理员权限", "启用 TUN 虚拟网卡需要管理员权限，是否立即以管理员身份重启？") == QMessageBox.StandardButton.Yes:
@@ -3543,7 +3859,19 @@ class MainWindow(QMainWindow):
                 return
             if not r.ready:
                 self._tun_switch.set_checked_silently(False)
-                QMessageBox.warning(self, "TUN 组件未就绪", r.reason)
+                if not assets.singbox_exists:
+                    box = QMessageBox(self)
+                    box.setIcon(QMessageBox.Icon.Information)
+                    box.setWindowTitle("需要可选组件 sing-box")
+                    box.setText("TUN 虚拟网卡统一由 sing-box 核心承载（内置 Wintun）。\n是否立即一键下载 sing-box（自动校验 SHA-256）？")
+                    dl_btn = box.addButton("立即下载 sing-box", QMessageBox.ButtonRole.AcceptRole)
+                    box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+                    box.exec()
+                    if box.clickedButton() is dl_btn:
+                        self._switch_page(5)
+                        self._download_component("singbox")
+                else:
+                    QMessageBox.warning(self, "TUN 组件未就绪", r.reason)
                 return
 
         self._settings.tun_enabled = checked
@@ -3570,9 +3898,20 @@ class MainWindow(QMainWindow):
                 self._sys_proxy_switch.set_checked_silently(False)
                 QMessageBox.information(self, "请先连接核心", "核心尚未运行，请先点击「连接」。")
                 return
-            self._log_store.append(self._proxy_manager.enable("127.0.0.1", self._settings.http_port), source="CLIENT", level="INFO")
+            self._sys_proxy_switch.setEnabled(False)
+            port = int(self._settings.http_port)
+            self._run_bg(lambda: self._proxy_manager.enable("127.0.0.1", port), self._on_proxy_op_done, name="proxy-enable")
         else:
-            self._log_store.append(self._proxy_manager.disable(), source="CLIENT", level="INFO")
+            self._sys_proxy_switch.setEnabled(False)
+            self._run_bg(self._proxy_manager.disable, self._on_proxy_op_done, name="proxy-disable")
+
+    def _on_proxy_op_done(self, msg, err) -> None:
+        # 注册表写入 + InternetSetOption 可能卡数秒，已放后台；这里只更新日志与界面。
+        self._sys_proxy_switch.setEnabled(True)
+        if err is not None:
+            self._log_store.append(f"系统代理操作失败：{err}", source="CLIENT", level="ERROR")
+        else:
+            self._log_store.append(str(msg), source="CLIENT", level="INFO")
         self._refresh_dashboard()
 
     def _toggle_proxy_from_tray(self) -> None:
@@ -3580,8 +3919,7 @@ class MainWindow(QMainWindow):
 
     def _on_global_hotkey_pressed(self) -> None:
         if self._proxy_manager.is_enabled_by_app:
-            self._log_store.append(f"[快捷键] {self._proxy_manager.disable()}", source="CLIENT", level="INFO")
-            self._refresh_dashboard()
+            self._run_bg(self._proxy_manager.disable, self._on_proxy_op_done, name="proxy-disable")
             if self._tray is not None:
                 self._tray.showMessage("JOVQO VPN 快捷键", "已关闭系统代理", QSystemTrayIcon.MessageIcon.Information, 1800)
             return
@@ -3592,8 +3930,8 @@ class MainWindow(QMainWindow):
                 return
             self._connect_vpn()
         elif not self._proxy_manager.is_enabled_by_app:
-            self._proxy_manager.enable("127.0.0.1", self._settings.http_port)
-            self._refresh_dashboard()
+            port = int(self._settings.http_port)
+            self._run_bg(lambda: self._proxy_manager.enable("127.0.0.1", port), self._on_proxy_op_done, name="proxy-enable")
 
         if self._tray is not None and self._proxy_manager.is_enabled_by_app:
             self._tray.showMessage("JOVQO VPN 快捷键", f"已开启系统代理 (:{self._settings.http_port})", QSystemTrayIcon.MessageIcon.Information, 1800)
@@ -3668,7 +4006,11 @@ class MainWindow(QMainWindow):
         proxy_port = int(self._settings.http_port) if via_proxy else None
 
         def worker() -> None:
-            self._signals.exit_ip_ready.emit(query_exit_ip(endpoint, proxy_host=proxy_host, proxy_port=proxy_port))
+            try:
+                info = query_exit_ip(endpoint, proxy_host=proxy_host, proxy_port=proxy_port)
+            except Exception as exc:  # noqa: BLE001
+                info = ExitIpInfo(ok=False, via_proxy=via_proxy, error=str(exc))
+            self._signals.exit_ip_ready.emit(info)
 
         threading.Thread(target=worker, daemon=True, name="exit-ip-check").start()
 
@@ -3739,13 +4081,14 @@ class MainWindow(QMainWindow):
     def _start_subscription_updates(
         self, updated_list: list[SubscriptionItem], target_ids: list[str], auto: bool = False
     ) -> None:
-        if self._settings.auto_backup_enabled:
-            self._backup_manager.create_backup(note="更新节点订阅前自动备份")
         self._subscriptions = updated_list
         self._store.save_subscriptions(self._subscriptions)
+        if self._sub_update_remaining > 0:
+            return
         targets = [s for s in self._subscriptions if s.id in target_ids]
         if not targets:
             return
+        self._sub_update_remaining = len(targets)
         if auto:
             self._sub_auto_batch_remaining = len(targets)
             self._sub_auto_batch_ok = 0
@@ -3754,8 +4097,14 @@ class MainWindow(QMainWindow):
         self._sub_update_btn.setText("更新中...")
         running = self._runner.is_running
         http_port = int(self._settings.http_port)
+        do_backup = bool(self._settings.auto_backup_enabled)
 
         def worker() -> None:
+            if do_backup:
+                try:
+                    self._backup_manager.create_backup(note="更新节点订阅前自动备份")
+                except Exception:
+                    pass
             for sub in targets:
                 if sub.is_placeholder():
                     self._signals.subscription_updated.emit(sub.id, None, 0, "订阅地址仍为占位符")
@@ -3775,8 +4124,10 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="node-sub-update").start()
 
     def _on_subscription_updated_ui(self, sub_id: str, new_nodes: object, skipped: int, error: str) -> None:
-        self._sub_update_btn.setEnabled(True)
-        self._sub_update_btn.setText("更新订阅")
+        self._sub_update_remaining = max(0, self._sub_update_remaining - 1)
+        if self._sub_update_remaining == 0:
+            self._sub_update_btn.setEnabled(True)
+            self._sub_update_btn.setText("更新订阅")
         sub = next((s for s in self._subscriptions if s.id == sub_id), None)
         name = sub.name if sub else sub_id
         in_auto_batch = self._sub_auto_batch_remaining > 0
@@ -3863,9 +4214,13 @@ class MainWindow(QMainWindow):
         for d in deleted_ids:
             self._store.delete_rule_cache(d)
         self._store.save_rule_subscriptions(self._rule_subs)
+        if self._rule_sub_remaining > 0:
+            return
         targets = [r for r in self._rule_subs if r.id in target_ids]
         if not targets:
             return
+        self._rule_sub_remaining = len(targets)
+        self._rule_sub_any_ok = False
         self._rule_sub_update_btn.setEnabled(False)
         self._rule_sub_update_btn.setText("规则更新中...")
         running = self._runner.is_running
@@ -3885,19 +4240,25 @@ class MainWindow(QMainWindow):
                     )
                     parsed = parse_rule_list_content(raw)
                     self._signals.rule_sub_updated.emit(rsub.id, parsed.domains, parsed.ips, parsed.skipped_lines, "")
-                except RuleSubscriptionError as exc:
+                except Exception as exc:  # noqa: BLE001
                     self._signals.rule_sub_updated.emit(rsub.id, None, None, 0, str(exc))
 
         threading.Thread(target=worker, daemon=True, name="rule-sub-update").start()
 
     def _on_rule_sub_updated_ui(self, sub_id: str, domains: object, ips: object, skipped: int, error: str) -> None:
-        self._rule_sub_update_btn.setEnabled(True)
-        self._rule_sub_update_btn.setText("更新全部规则")
+        self._rule_sub_remaining = max(0, self._rule_sub_remaining - 1)
+        batch_done = self._rule_sub_remaining == 0
+        if batch_done:
+            self._rule_sub_update_btn.setEnabled(True)
+            self._rule_sub_update_btn.setText("更新全部规则")
         sub = next((r for r in self._rule_subs if r.id == sub_id), None)
         name = sub.name if sub else sub_id
         if error:
             QMessageBox.warning(self, "规则更新失败", f"{name}：{error}")
+            if batch_done and getattr(self, "_rule_sub_any_ok", False) and self._runner.is_running:
+                self._connect_vpn()
             return
+        self._rule_sub_any_ok = True
         dom_list = list(domains) if isinstance(domains, list) else []
         ip_list = list(ips) if isinstance(ips, list) else []
         self._store.save_rule_cache(sub_id, dom_list, ip_list)
@@ -3908,7 +4269,7 @@ class MainWindow(QMainWindow):
         self._store.save_rule_subscriptions(self._rule_subs)
         self._refresh_rule_sub_summary()
         self._refresh_audit_json()
-        if self._runner.is_running:
+        if batch_done and self._runner.is_running:
             self._connect_vpn()
 
     def _add_node(self) -> None:
@@ -3999,47 +4360,105 @@ class MainWindow(QMainWindow):
         if node is not None:
             self._run_single_latency_test(node)
 
+    def _set_single_ping_busy(self, busy: bool) -> None:
+        self._single_ping_busy = busy
+        if hasattr(self, "_quick_ping_btn"):
+            self._quick_ping_btn.setEnabled(not busy)
+            self._quick_ping_btn.setText("测速中…" if busy else "测延迟")
+        if hasattr(self, "_node_ping_btn"):
+            self._node_ping_btn.setEnabled(not busy)
+            self._node_ping_btn.setText("测速中…" if busy else "测速")
+
     def _run_single_latency_test(self, node: ProxyNode) -> None:
+        if self._single_ping_busy:
+            return
+        self._set_single_ping_busy(True)
+        if node.id == self._settings.selected_node_id:
+            self._latency_metric.set_value("测速中…", node.name)
         use_http = (
             self._settings.latency_mode == LatencyMode.PROXY_HTTP.value
             and self._runner.is_running
             and node.id == self._settings.selected_node_id
         )
+        http_port = int(self._settings.http_port)
+        test_url = self._settings.latency_test_url
 
-        def worker() -> None:
-            res = (
-                measure_proxy_http_latency(node.id, "127.0.0.1", self._settings.http_port, self._settings.latency_test_url)
+        def work():
+            return (
+                measure_proxy_http_latency(node.id, "127.0.0.1", http_port, test_url)
                 if use_http
                 else measure_tcp_latency(node)
             )
-            self._signals.latency_ready.emit(res)
 
-        threading.Thread(target=worker, daemon=True, name="latency-single").start()
+        def done(res, err):
+            self._set_single_ping_busy(False)
+            if err is not None:
+                res = LatencyResult(node_id=node.id, ok=False, latency_ms=None, method="TCP", error=str(err))
+            self._on_latency_result_ui(res)
+
+        self._run_bg(work, done, name="latency-single")
 
     def _test_all_nodes_latency(self) -> None:
-        if not self._nodes:
+        if not self._nodes or self._batch_ping_busy:
             return
-        self._test_all_btn.setEnabled(False)
-        self._test_all_btn.setText("测速中...")
+        self._batch_ping_busy = True
         snapshot = list(self._nodes)
+        self._batch_ping_done = 0
+        self._batch_ping_total = len(snapshot)
+        self._test_all_btn.setEnabled(False)
+        self._test_all_btn.setText(f"测速中 (0/{self._batch_ping_total})...")
 
         def worker() -> None:
-            for r in measure_nodes_tcp_batch(snapshot):
-                self._signals.latency_ready.emit(r)
-            self._signals.batch_latency_done.emit()
+            try:
+                measure_nodes_tcp_batch(snapshot, on_each=lambda r: self._signals.latency_ready.emit(r))
+            finally:
+                self._signals.batch_latency_done.emit()
 
         threading.Thread(target=worker, daemon=True, name="latency-batch").start()
 
+    def _update_row_latency_cell(self, node_id: str, lat: LatencyResult) -> bool:
+        """O(1) 原地更新单行延迟标签，避免批量测速期间 N 次重建整张节点表阻塞界面。"""
+        for row, node in enumerate(self._visible_nodes):
+            if node.id != node_id:
+                continue
+            w = self._nodes_table.cellWidget(row, 3)
+            if not isinstance(w, QLabel):
+                return False
+            pal = get_palette(self._settings.get_theme())
+            if lat.ok and lat.latency_ms is not None:
+                dot = pal["green"] if lat.latency_ms < 120 else pal["amber"] if lat.latency_ms < 280 else pal["red"]
+                w.setText(f'<span style="color:{dot}">●</span> {lat.latency_ms} ms')
+                w.setToolTip("")
+            else:
+                w.setText(f'<span style="color:{pal["red"]}">●</span> 失败')
+                w.setToolTip(lat.error)
+            if getattr(self, "_lang", "zh") == "en":
+                _i18n_retranslate(w, "en")
+            return True
+        return False
+
     def _on_latency_result_ui(self, result: LatencyResult) -> None:
         self._latencies[result.node_id] = result
-        self._refresh_nodes_table()
+        if self._batch_ping_busy:
+            self._batch_ping_done += 1
+            self._test_all_btn.setText(f"测速中 ({self._batch_ping_done}/{self._batch_ping_total})...")
+            self._update_row_latency_cell(result.node_id, result)
+            if result.node_id == self._settings.selected_node_id:
+                self._refresh_dashboard()
+            return
+        if not self._update_row_latency_cell(result.node_id, result):
+            self._refresh_nodes_table()
         self._refresh_dashboard()
 
     def _on_batch_latency_done_ui(self) -> None:
+        self._batch_ping_busy = False
         self._test_all_btn.setEnabled(True)
         self._test_all_btn.setText("批量测速")
         if self._settings.auto_sort_after_ping:
             self._sort_nodes_by_latency()
+        else:
+            self._refresh_nodes_table()
+        self._refresh_dashboard()
 
     def _sort_nodes_by_latency(self) -> None:
         self._nodes = sort_nodes_by_latency(self._nodes, self._latencies)
@@ -4090,7 +4509,7 @@ class MainWindow(QMainWindow):
         if self._log_filter == "WARN_ERR" and entry.level not in {"WARN", "ERROR"}:
             return False
         kw = self._log_search.text().strip().lower()
-        return not kw or kw in entry.format_line().lower()
+        return not kw or kw in entry.format_line().lower() or kw in self._format_log_line(entry).lower()
 
     def _format_log_line(self, entry: LogEntry) -> str:
         # EN 模式下日志正文也翻译（原文保留在 LogStore，切回中文精确还原）
@@ -4118,29 +4537,58 @@ class MainWindow(QMainWindow):
             Path(path).write_text(self._log_store.export_text(), encoding="utf-8")
 
     def _on_autostart_toggled(self, checked: bool) -> None:
-        self._log_store.append(self._autostart.set_enabled(checked), source="CLIENT", level="INFO")
+        self._autostart_switch.setEnabled(False)
+
+        def done(msg, err):
+            self._autostart_switch.setEnabled(True)
+            if err is not None:
+                self._log_store.append(f"开机自启操作失败：{err}", source="CLIENT", level="ERROR")
+            else:
+                self._log_store.append(str(msg), source="CLIENT", level="INFO")
+
+        self._run_bg(lambda c=checked: self._autostart.set_enabled(c), done, name="autostart-toggle")
 
     def _toggle_desktop_shortcut(self) -> None:
-        try:
-            if self._shortcuts.desktop_exists():
+        existed = self._shortcuts.desktop_exists()
+        self._desktop_sc_btn.setEnabled(False)
+        self._desktop_sc_btn.setText("处理中…")
+
+        def work():
+            if existed:
                 self._shortcuts.remove_desktop_shortcut()
-            else:
-                path = self._shortcuts.create_desktop_shortcut()
+                return None
+            return self._shortcuts.create_desktop_shortcut()
+
+        def done(path, err):
+            self._desktop_sc_btn.setEnabled(True)
+            self._refresh_shortcut_status()
+            if err is not None:
+                QMessageBox.warning(self, "操作失败", str(err))
+            elif path is not None:
                 QMessageBox.information(self, "创建成功", f"已创建桌面快捷方式：\n{path}")
-        except Exception as exc:
-            QMessageBox.warning(self, "操作失败", str(exc))
-        self._refresh_shortcut_status()
+
+        self._run_bg(work, done, name="desktop-shortcut")
 
     def _toggle_start_menu_shortcut(self) -> None:
-        try:
-            if self._shortcuts.start_menu_exists():
+        existed = self._shortcuts.start_menu_exists()
+        self._startmenu_sc_btn.setEnabled(False)
+        self._startmenu_sc_btn.setText("处理中…")
+
+        def work():
+            if existed:
                 self._shortcuts.remove_start_menu_shortcut()
-            else:
-                path = self._shortcuts.create_start_menu_shortcut()
+                return None
+            return self._shortcuts.create_start_menu_shortcut()
+
+        def done(path, err):
+            self._startmenu_sc_btn.setEnabled(True)
+            self._refresh_shortcut_status()
+            if err is not None:
+                QMessageBox.warning(self, "操作失败", str(err))
+            elif path is not None:
                 QMessageBox.information(self, "创建成功", f"已创建开始菜单快捷方式：\n{path}")
-        except Exception as exc:
-            QMessageBox.warning(self, "操作失败", str(exc))
-        self._refresh_shortcut_status()
+
+        self._run_bg(work, done, name="startmenu-shortcut")
 
     def _apply_global_hotkey(self, combo: str, silent: bool = False) -> None:
         ok, msg = self._hotkey.register(int(self.winId()), combo)
@@ -4167,7 +4615,6 @@ class MainWindow(QMainWindow):
             return
 
         self._settings.theme = str(self._theme_combo.currentData() or ThemeName.PORCELAIN.value)
-        self._settings.tun_engine = str(self._tun_engine_combo.currentData() or TunEngine.XRAY_TUN.value)
         self._settings.tun_interface_name = self._tun_iface_edit.text().strip() or "JOVQO VPN Tun"
         self._settings.tun_mtu = self._tun_mtu_spin.value()
 
@@ -4207,6 +4654,7 @@ class MainWindow(QMainWindow):
         self._apply_global_hotkey(new_hk, silent=False)
 
         self._store.save_settings(self._settings)
+        self._get_assets(force=True)
         self._apply_theme(self._settings.get_theme())
         self._log_store.append("全部偏好设置已保存到本地。", source="CLIENT", level="INFO")
         self._refresh_all_views()
@@ -4331,6 +4779,10 @@ class MainWindow(QMainWindow):
         self._shutdown_done = True
         self._reconnect_generation += 1
         self._reconnecting_state = False
+        self._pending_connect = self._pending_disconnect = False
+        t_conn = self._conn_thread
+        if t_conn is not None and t_conn.is_alive() and t_conn is not threading.current_thread():
+            t_conn.join(timeout=8)  # 等进行中的连接/断开线程收尾，避免退出后又拉起核心
 
         for t in (self._uptime_timer, self._traffic_timer, self._auto_switch_timer, self._sub_auto_timer):
             try:
@@ -4354,11 +4806,7 @@ class MainWindow(QMainWindow):
             self._proxy_manager.disable()
         except Exception:
             pass
-        try:
-            self._tun_runner.stop()
-            self._tun_active = False
-        except Exception:
-            pass
+        self._tun_active = False
         try:
             self._runner.stop()
         except Exception:

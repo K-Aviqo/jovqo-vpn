@@ -920,6 +920,44 @@ ZH_EN: dict[str, str] = {
     '\n请参考 bin/README.md 从官方 GitHub Releases 下载并放入 bin 目录。': '\nSee bin/README.md; download from official GitHub Releases into the bin folder.',
     ' 核心文件：': ' core file: ',
     '正在启动 ': 'Starting ',
+    '处理中…': 'Working…',
+    '测速中…': 'Testing…',
+    '测速中 (': 'Testing (',
+    '备份中…': 'Backing up…',
+    '校验中…': 'Verifying…',
+    '恢复中…': 'Restoring…',
+    '加密中…': 'Encrypting…',
+    '扫码识别中…': 'Scanning QR…',
+    '看门狗待命': 'Watchdog standby',
+    '看门狗正常': 'Watchdog OK',
+    '内存超限预警': 'Memory warning',
+    '看门狗冷却中': 'Watchdog cooling down',
+    '已触发防循环重启保护': 'Restart-loop circuit open',
+    '正在自动重启核心': 'Auto-restarting core',
+    'GUARD 熔断暂停': 'GUARD PAUSED',
+    'GUARD 冷却 ': 'GUARD COOL ',
+    'GUARD 自愈#': 'GUARD HEAL#',
+    '已自愈 ': 'self-healed ',
+    '内存 ': 'Mem ',
+    '接管全系统终端/游戏/UDP 流量（需管理员权限与 sing-box 核心）': 'Captures all terminal / gaming / UDP traffic (requires Administrator & sing-box core)',
+    '接管全部终端/游戏/UDP 流量（需管理员权限与 sing-box 核心）': 'Captures all terminal / gaming / UDP traffic (requires Administrator & sing-box core)',
+    'sing-box TUN 就绪': 'sing-box TUN ready',
+    '无 sing-box': 'no sing-box',
+    'sing-box 核心（Hysteria2 / TUIC / TUN）：检测中': 'sing-box core (Hysteria2 / TUIC / TUN): checking',
+    'sing-box 核心（Hysteria2 / TUIC / TUN）：已安装': 'sing-box core (Hysteria2 / TUIC / TUN): installed',
+    'sing-box 核心（Hysteria2 / TUIC / TUN）：未安装（可选）': 'sing-box core (Hysteria2 / TUIC / TUN): not installed (optional)',
+    '留空默认 ./bin/sing-box.exe（Hy2 / TUIC / TUN 所需）': 'Leave empty for ./bin/sing-box.exe (for Hy2 / TUIC / TUN)',
+    '运行时 sing-box 配置 JSON（TUN / 多协议实时可审计预览）': 'Runtime sing-box Config JSON (TUN / Multi-protocol Auditable Preview)',
+    '统一 sing-box TUN 引擎（内置 Wintun）': 'Unified sing-box TUN engine (built-in Wintun)',
+    'TUN 模式需要可选组件 sing-box 核心，请前往「偏好设置」一键下载（自动校验 SHA-256）或放入 bin/sing-box.exe。': 'TUN mode requires the optional sing-box core; download it with one click in Settings (SHA-256 verified) or place bin/sing-box.exe.',
+    '仅导入合规多协议节点。': 'imports compliant multi-protocol nodes only.',
+    '未检测 · 仅在手动点击时经代理查询，不收集使用数据': 'Not checked · queried via proxy on manual click only; no usage data collected',
+    '仅在手动点击时经代理查询，不收集使用数据': 'queried via proxy on manual click only; no usage data collected',
+    '版本 ': 'Version ',
+    '• 无遥测：不收集使用数据，不上传崩溃报告。': '• Zero telemetry: no usage tracking, no crash report uploads.',
+    '• 开源内核：JOVQO VPN Core (based on XTLS/Xray-core, MPL-2.0) 与 sing-box (GPL-3.0-or-later)。': '• Open-source cores: JOVQO VPN Core (based on XTLS/Xray-core, MPL-2.0) and sing-box (GPL-3.0-or-later).',
+    '• 隐私保护：断线保护（Kill Switch）、DNS 防泄漏、配置加密存储。': '• Privacy protection: Kill Switch, DNS leak shield, and encrypted config storage.',
+    '安全说明：手动点击「更新」或开启「订阅自动更新」时拉取链接（偏好设置可关闭）；仅导入合规多协议节点。': 'Security note: subscriptions are fetched only on manual Update or when Subscription auto-update is enabled (can be turned off in Settings); imports compliant multi-protocol nodes only.',
 }
 
 # 按中文长度降序，长词优先，避免「连接」抢先替换「断开连接」
@@ -940,7 +978,7 @@ def translate(text: str, lang: str) -> str:
 
 
 def _state(obj) -> dict:
-    """取/建挂在控件上的 i18n 状态：{属性名: (原始中文, 上次设置值)}。"""
+    """取/建挂在控件上的 i18n 状态：{属性名: (原始中文, 上次设置值, 上次语言)}。"""
     st = getattr(obj, "_jovqo_i18n_state", None)
     if st is None:
         st = {}
@@ -952,18 +990,19 @@ def _state(obj) -> dict:
 
 
 def _convert(obj, prop: str, current: str, lang: str, escape_amp: bool = False) -> str:
-    """从保存的原文翻译；current 与上次设置值不同说明程序动态改了文本，
-    把新文本登记为新原文。永远不对译文再替换，保证幂等不增长。"""
+    """从保存的原文翻译；文本与语言均未变化时 O(1) 直接命中缓存返回，不跑正则。"""
     st = _state(obj)
     prev = st.get(prop)
-    if prev is None or prev[1] != current:
-        original = current
-    else:
+    if prev is not None and prev[1] == current:
+        if len(prev) >= 3 and prev[2] == lang:
+            return current
         original = prev[0]
+    else:
+        original = current
     new = translate(original, lang)
     if escape_amp and lang == "en":
         new = _re.sub(r"(?<!&)&(?!&)", "&&", new)
-    st[prop] = (original, new)
+    st[prop] = (original, new, lang)
     return new
 
 

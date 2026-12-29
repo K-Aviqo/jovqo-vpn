@@ -40,7 +40,7 @@ _spec.loader.exec_module(mod)
 IS_VPN = mod.REPO.endswith("jovqo-vpn")
 EXE = ("jovqo-vpn-windows-v9.9.9.exe" if IS_VPN
        else "jovqo-pc-doctor-windows-v9.9.9.exe")
-CURRENT = "4.3.2" if IS_VPN else "1.0.6"
+CURRENT = "4.3.3" if IS_VPN else "1.0.6"
 PAYLOAD = (b"JOVQO-OTA-MIRROR-" * 40_000)[:600_001]
 GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 WRONG_SHA = hashlib.sha256(b"tampered").hexdigest()
@@ -637,9 +637,9 @@ def test_version():
     assert manifest == {"version": CURRENT}, manifest
     if IS_VPN:
         models = (ROOT / "core/models.py").read_text(encoding="utf-8")
-        assert 'APP_VERSION = "4.3.2"' in models
+        assert 'APP_VERSION = "4.3.3"' in models
         vinfo = (ROOT / "build/version_info.txt").read_text(encoding="utf-8")
-        assert "4.3.2" in vinfo and "(4, 3, 2, 0)" in vinfo
+        assert "4.3.3" in vinfo and "(4, 3, 3, 0)" in vinfo
         assert "4.3.0" not in vinfo
         yml = (ROOT.parent / ".github/workflows/release.yml").read_text(
             encoding="utf-8")

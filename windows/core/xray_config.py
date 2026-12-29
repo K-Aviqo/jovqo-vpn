@@ -49,8 +49,6 @@ class AssetStatus:
     geoip_exists: bool
     geosite_exists: bool
     wintun_exists: bool
-    tun2socks_path: Path
-    tun2socks_exists: bool
 
     @property
     def geo_ready(self) -> bool:
@@ -83,9 +81,6 @@ def inspect_assets(
         sb_name = "sing-box.exe" if (asset_dir / "sing-box.exe").exists() or not (asset_dir / "sing-box").exists() else "sing-box"
         sb_path = asset_dir / sb_name
 
-    t2s_name = "tun2socks.exe" if (asset_dir / "tun2socks.exe").exists() or not (asset_dir / "tun2socks").exists() else "tun2socks"
-    t2s_path = asset_dir / t2s_name
-
     return AssetStatus(
         xray_path=xray_path,
         xray_exists=xray_path.is_file(),
@@ -95,8 +90,6 @@ def inspect_assets(
         geoip_exists=(asset_dir / "geoip.dat").is_file(),
         geosite_exists=(asset_dir / "geosite.dat").is_file(),
         wintun_exists=(asset_dir / "wintun.dll").is_file(),
-        tun2socks_path=t2s_path,
-        tun2socks_exists=t2s_path.is_file(),
     )
 
 
@@ -288,7 +281,7 @@ def generate_xray_config(
     })
 
     # 3. TUN 模式下为所有节点服务器注入防自回环直连规则
-    if enable_native_tun or (settings.tun_enabled and settings.get_tun_engine() == TunEngine.TUN2SOCKS):
+    if enable_native_tun:
         for target_node in (xray_pool if use_balancer else [node]):
             addr = target_node.address.strip()
             if not addr:

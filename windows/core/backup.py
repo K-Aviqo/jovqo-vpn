@@ -72,9 +72,11 @@ class BackupManager:
                     zf.writestr(rel, data)
                     manifest_hashes[rel] = _sha256_bytes(data)
 
+            from core.models import APP_VERSION
+
             manifest = {
                 "app": "JOVQO VPN",
-                "version": "4.0.0",
+                "version": APP_VERSION,
                 "created_at": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "note": note,
                 "files": manifest_hashes,
@@ -91,11 +93,20 @@ class BackupManager:
             note=note,
         )
 
+    def _all_backup_files(self) -> list[Path]:
+        from core.legacy_compat import backup_globs
+
+        found: dict[str, Path] = {}
+        for pattern in backup_globs():
+            for p in self._backup_dir.glob(pattern):
+                found[p.name] = p
+        return sorted(found.values(), key=lambda p: p.stat().st_mtime, reverse=True)
+
     def list_backups(self) -> list[BackupInfo]:
         if not self._backup_dir.is_dir():
             return []
         items: list[BackupInfo] = []
-        for zp in sorted(self._backup_dir.glob("jovqo-vpn-backup-*.zip"), reverse=True):
+        for zp in self._all_backup_files():
             created = ""
             note = ""
             count = 0
@@ -170,7 +181,9 @@ class BackupManager:
             zip_path.unlink()
 
     def _prune_old_backups(self) -> None:
-        backups = sorted(self._backup_dir.glob("jovqo-vpn-backup-*.zip"), reverse=True)
+        from core.legacy_compat import NEW_BACKUP_PREFIX
+
+        backups = [p for p in self._all_backup_files() if p.name.startswith(NEW_BACKUP_PREFIX)]
         for old in backups[self._max_backups:]:
             try:
                 old.unlink()

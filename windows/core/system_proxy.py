@@ -71,10 +71,9 @@ class WindowsRegistryProxyBackend:
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INTERNET_SETTINGS_SUBKEY, 0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1 if snapshot.enabled else 0)
-            if snapshot.server:
-                winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, snapshot.server)
-            if snapshot.override:
-                winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, snapshot.override)
+            winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, snapshot.server or "")
+            if snapshot.override or not snapshot.enabled:
+                winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, snapshot.override or "")
 
         wininet = ctypes.windll.wininet
         wininet.InternetSetOptionW(0, INTERNET_OPTION_SETTINGS_CHANGED, 0, 0)
@@ -105,6 +104,14 @@ class SystemProxyManager:
             return f"非 Windows 平台模拟开启系统代理：{proxy_server}"
 
         previous = self._backend.read()
+        # 若注册表中已是本程序上次残留的同一地址且标记仍在，不把死端口当作原配置覆盖
+        existing_marker = self._load_marker()
+        if existing_marker and existing_marker.get("managed_by_app") and previous.server == proxy_server:
+            previous = ProxySnapshot(
+                enabled=bool(existing_marker.get("previous_enabled")),
+                server=str(existing_marker.get("previous_server") or ""),
+                override=str(existing_marker.get("previous_override") or ""),
+            )
         self._backend.write(ProxySnapshot(enabled=True, server=proxy_server, override=bypass))
         self._active = True
         self._applied_server = proxy_server
@@ -127,7 +134,7 @@ class SystemProxyManager:
         # 只动本程序自己开的代理；别人的代理（v2rayN 等）绝不关
         if was_managed or (applied_server and current.server == applied_server):
             if marker and "previous_enabled" in marker:
-                # 恢复开启前的原代理配置，而不是简单关掉
+                # 恢复开启前的原代理配置，并清空本程序写入的死端口残留
                 self._backend.write(
                     ProxySnapshot(
                         enabled=bool(marker.get("previous_enabled")),
@@ -139,7 +146,7 @@ class SystemProxyManager:
                 self._backend.write(
                     ProxySnapshot(
                         enabled=False,
-                        server=current.server,
+                        server="",
                         override=current.override or DEFAULT_BYPASS_LIST,
                     )
                 )
@@ -157,16 +164,25 @@ class SystemProxyManager:
         applied_server = str(marker.get("applied_server") or "")
         if self._backend.is_supported():
             current = self._backend.read()
-            if current.enabled and (not applied_server or current.server == applied_server):
-                self._backend.write(
-                    ProxySnapshot(
-                        enabled=False,
-                        server=current.server,
-                        override=current.override or DEFAULT_BYPASS_LIST,
+            if (current.enabled or current.server == applied_server) and (not applied_server or current.server == applied_server):
+                if "previous_enabled" in marker:
+                    self._backend.write(
+                        ProxySnapshot(
+                            enabled=bool(marker.get("previous_enabled")),
+                            server=str(marker.get("previous_server") or ""),
+                            override=str(marker.get("previous_override") or ""),
+                        )
                     )
-                )
+                else:
+                    self._backend.write(
+                        ProxySnapshot(
+                            enabled=False,
+                            server="",
+                            override=current.override or DEFAULT_BYPASS_LIST,
+                        )
+                    )
                 self._clear_marker()
-                return f"检测到上次异常退出残留的系统代理（{applied_server}），已自动关闭恢复。"
+                return f"检测到上次异常退出残留的系统代理（{applied_server}），已自动还原。"
         self._clear_marker()
         return None
 

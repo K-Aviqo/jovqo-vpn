@@ -10,8 +10,8 @@ def detect_lan_ipv4_addresses() -> list[str]:
     """检测本机局域网 IPv4 地址（不向外部发送任何数据包），便于局域网设备配置代理。"""
     found: set[str] = set()
 
-    # 方法 1：UDP connect 到私有网段地址仅查询系统路由表，不发送任何网络包
-    for probe_target in ("10.255.255.255", "192.168.255.255"):
+    # 方法 1：UDP connect 到私有网段地址仅查询系统路由表，零发包、零 DNS 阻塞
+    for probe_target in ("10.255.255.255", "172.31.255.255", "192.168.255.255"):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             s.connect((probe_target, 1))
@@ -23,18 +23,19 @@ def detect_lan_ipv4_addresses() -> list[str]:
         finally:
             s.close()
 
-    # 方法 2：主机名解析补充多网卡私网 IP
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = str(info[4][0])
-            try:
-                addr = ipaddress.IPv4Address(ip)
-                if addr.is_private and not addr.is_loopback:
-                    found.add(ip)
-            except ValueError:
-                pass
-    except OSError:
-        pass
+    # 方法 2：仅当路由表未取到私网 IP 时才回退主机名解析（防离线/防火墙锁定下 DNS 解析阻塞界面）
+    if not found:
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = str(info[4][0])
+                try:
+                    addr = ipaddress.IPv4Address(ip)
+                    if addr.is_private and not addr.is_loopback:
+                        found.add(ip)
+                except ValueError:
+                    pass
+        except OSError:
+            pass
 
     return sorted(found)
 

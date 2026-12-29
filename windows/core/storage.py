@@ -8,7 +8,7 @@ from pathlib import Path
 
 from core.crypto_store import (
     CryptoStorageError,
-    decrypt_json_payload,
+    decrypt_json_payload_ex,
     encrypt_json_payload,
     is_encrypted_envelope,
 )
@@ -56,8 +56,14 @@ class LocalConfigStore:
 
     def _read_sensitive_json(self, path: Path) -> object:
         raw_text = self._read_text_with_fallback(path)
-        plain = decrypt_json_payload(raw_text, master_password=self._master_password)
-        return json.loads(plain)
+        plain, used_legacy = decrypt_json_payload_ex(raw_text, master_password=self._master_password)
+        data = json.loads(plain)
+        if used_legacy and self._encrypt_enabled:
+            try:
+                self._write_sensitive_json(path, data)
+            except Exception:
+                pass
+        return data
 
     @staticmethod
     def _atomic_write(path: Path, text: str) -> None:

@@ -1,5 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""JOVQO VPN v4.0 PyInstaller 单文件 EXE 打包配置（作者：JOVQO）。"""
+"""JOVQO VPN v4.3.3 PyInstaller 单文件 EXE 瘦身打包配置（作者：JOVQO）。
+
+瘦身策略：
+- 剔除运行时无需加载的开发文档（docs/PORTING_MACOS_ANDROID.md）与全部未使用的 Qt / 标准库子模块；
+- 保持 upx=False：禁用 UPX 壳压缩，避免 Windows Defender / 商业杀软启发式误报。
+"""
 
 from pathlib import Path
 
@@ -16,7 +21,6 @@ a = Analysis(
         (str(ROOT / "assets" / "jovqo.png"), "assets"),
         (str(ROOT / "assets" / "check.png"), "assets"),
         (str(ROOT / "config" / "nodes.example.json"), "config"),
-        (str(ROOT / "docs" / "PORTING_MACOS_ANDROID.md"), "docs"),
     ],
     hiddenimports=[
         "segno",
@@ -32,23 +36,41 @@ a = Analysis(
         "unittest",
         "pydoc",
         "doctest",
+        "pdb",
+        "difflib",
+        "sqlite3",
+        "xmlrpc",
+        "multiprocessing",
+        "asyncio",
         "PIL",
-        # Optional QR-scan engine: downloaded/used only if present, never bundled.
+        # Optional QR-scan engine: loaded dynamically only if installed locally, never bundled.
         "cv2",
         "numpy",
         "pyzbar",
         # Unused Qt modules (app uses QtCore/QtGui/QtWidgets only).
         "PySide6.QtNetwork",
+        "PySide6.QtNetworkAuth",
         "PySide6.QtQml",
         "PySide6.QtQuick",
+        "PySide6.QtQuick3D",
         "PySide6.QtQuickWidgets",
         "PySide6.QtWebEngineCore",
         "PySide6.QtWebEngineWidgets",
         "PySide6.QtMultimedia",
         "PySide6.QtMultimediaWidgets",
+        "PySide6.QtSpatialAudio",
         "PySide6.Qt3DCore",
+        "PySide6.Qt3DRender",
+        "PySide6.Qt3DInput",
+        "PySide6.Qt3DLogic",
+        "PySide6.Qt3DExtras",
+        "PySide6.Qt3DAnimation",
         "PySide6.QtCharts",
+        "PySide6.QtConcurrent",
+        "PySide6.QtDBus",
         "PySide6.QtDataVisualization",
+        "PySide6.QtHttpServer",
+        "PySide6.QtLocation",
         "PySide6.QtPdf",
         "PySide6.QtPdfWidgets",
         "PySide6.QtPositioning",

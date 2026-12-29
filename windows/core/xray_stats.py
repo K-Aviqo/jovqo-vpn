@@ -103,7 +103,7 @@ class TrafficStatsCollector:
             "api",
             "statsquery",
             f"-server=127.0.0.1:{int(api_port)}",
-            "-pattern=outbound>>>proxy>>>traffic",
+            "-pattern=outbound>>>proxy",
         ]
         try:
             proc = subprocess.run(

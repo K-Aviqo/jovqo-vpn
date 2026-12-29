@@ -107,12 +107,41 @@ class ShortcutManager:
     def start_menu_exists(self) -> bool:
         return get_start_menu_shortcut_path().is_file()
 
+    def _cleanup_legacy_desktop(self) -> None:
+        from core.legacy_compat import legacy_shortcut_names
+
+        desk = get_desktop_shortcut_path().parent
+        for old_name in legacy_shortcut_names():
+            old_lnk = desk / f"{old_name}.lnk"
+            try:
+                if old_lnk.is_file():
+                    old_lnk.unlink()
+            except OSError:
+                pass
+
+    def _cleanup_legacy_start_menu(self) -> None:
+        from core.legacy_compat import legacy_shortcut_names
+
+        programs_dir = get_start_menu_shortcut_path().parent.parent
+        for old_name in legacy_shortcut_names():
+            old_dir = programs_dir / old_name
+            old_lnk = old_dir / f"{old_name}.lnk"
+            try:
+                if old_lnk.is_file():
+                    old_lnk.unlink()
+                if old_dir.is_dir() and not any(old_dir.iterdir()):
+                    old_dir.rmdir()
+            except OSError:
+                pass
+
     def create_desktop_shortcut(self) -> Path:
+        self._cleanup_legacy_desktop()
         lnk = get_desktop_shortcut_path()
         _create_windows_lnk(lnk, resolve_shortcut_spec(self._app_dir, self._icon_ico))
         return lnk
 
     def remove_desktop_shortcut(self) -> bool:
+        self._cleanup_legacy_desktop()
         lnk = get_desktop_shortcut_path()
         if lnk.is_file():
             lnk.unlink()
@@ -120,11 +149,13 @@ class ShortcutManager:
         return False
 
     def create_start_menu_shortcut(self) -> Path:
+        self._cleanup_legacy_start_menu()
         lnk = get_start_menu_shortcut_path()
         _create_windows_lnk(lnk, resolve_shortcut_spec(self._app_dir, self._icon_ico))
         return lnk
 
     def remove_start_menu_shortcut(self) -> bool:
+        self._cleanup_legacy_start_menu()
         lnk = get_start_menu_shortcut_path()
         removed = False
         if lnk.is_file():

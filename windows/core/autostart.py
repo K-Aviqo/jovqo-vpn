@@ -82,8 +82,11 @@ class AutostartManager:
         return bool(self._backend.get_value(APP_RUN_VALUE))
 
     def set_enabled(self, enabled: bool) -> str:
+        from core.legacy_compat import cleanup_legacy_run_values
+
         if not self._backend.is_supported():
             return "当前为非 Windows 系统，已跳过开机自启注册表写入。"
+        cleanup_legacy_run_values(self._backend)
         if enabled:
             cmd = build_launch_command(self._app_dir, minimized=True)
             self._backend.set_value(APP_RUN_VALUE, cmd)
