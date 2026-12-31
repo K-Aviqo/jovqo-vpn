@@ -51,6 +51,7 @@ SHA-256 校验 → 备份 → 替换 → 失败回滚。署名：JOVQO。
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
 import json
@@ -66,7 +67,24 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+        Ed25519PublicKey,
+    )
+    from cryptography.hazmat.primitives import serialization as _crypto_ser
+except Exception:  # pragma: no cover - optional fallback if cryptography missing
+    Ed25519PrivateKey = None
+    Ed25519PublicKey = None
+    _crypto_ser = None
+
 REPO = "K-Aviqo/jovqo-vpn"
+OTA_SIGNATURE_SCHEME = "jovqo-ota-v1"
+DEFAULT_SIGNING_KEY_ID = "jovqo-ota-v1"
+# 信任公钥环（key_id -> 32 字节 Ed25519 raw 公钥 hex 或 base64；私钥绝不入仓）
+TRUSTED_OTA_PUBLIC_KEYS: dict[str, str] = {}
+REVOKED_KEY_IDS: frozenset[str] = frozenset()
+_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 RELEASES_LATEST_URL = f"https://github.com/{REPO}/releases/latest"
 RELEASES_ATOM_URL = f"https://github.com/{REPO}/releases.atom"
 _ASSET_NAME_TEMPLATE = "jovqo-vpn-windows-v{version}.exe"  # CI 固定资产名
@@ -113,9 +131,186 @@ class UpdateInfo:
     size: int = 0              # 资产字节数（R2 manifest 给出时填，未知为 0）
     fallback_download_url: str = ""  # R2 下载失败时的 GitHub 兜底 URL
     fallback_sha256_url: str = ""
+    signature: str = ""        # Ed25519 签名（base64，64 字节）
+    key_id: str = ""           # 签名密钥 ID
+    sig_url: str = ""          # 伴随 .sig 签名文件 URL（可选）
+    fallback_sig_url: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def build_signature_payload(repo: str, version: str, asset: str, sha256_hex: str) -> bytes:
+    """JOVQO 四款统一 OTA 规范签名载荷（Ed25519，防篡改/防降级/防跨产品重放）。"""
+    clean_ver = _version_from_tag(version) or (version or "").strip().lstrip("vV")
+    clean_sha = (sha256_hex or "").strip().lower()
+    if clean_sha.startswith("sha256:"):
+        clean_sha = clean_sha[len("sha256:"):]
+    return (
+        f"{OTA_SIGNATURE_SCHEME}\n"
+        f"repo={(repo or '').strip()}\n"
+        f"version={clean_ver}\n"
+        f"asset={(asset or '').strip()}\n"
+        f"sha256={clean_sha}\n"
+    ).encode("utf-8")
+
+
+def _decode_ed25519_key_bytes(raw_key: str | bytes, expected_len: int = 32) -> bytes | None:
+    if isinstance(raw_key, bytes):
+        return raw_key if len(raw_key) == expected_len else None
+    text = (raw_key or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{" + str(expected_len * 2) + r"}", text):
+        return bytes.fromhex(text)
+    try:
+        padded = text + "=" * (-len(text) % 4)
+        decoded = base64.b64decode(padded, validate=True)
+        if len(decoded) == expected_len:
+            return decoded
+    except Exception:
+        pass
+    return None
+
+
+def _decode_signature_bytes(signature_b64: str) -> bytes | None:
+    text = (signature_b64 or "").strip()
+    if not text:
+        return None
+    try:
+        padded = text + "=" * (-len(text) % 4)
+        sig = base64.b64decode(padded, validate=True)
+        return sig if len(sig) == 64 else None
+    except Exception:
+        return None
+
+
+def parse_signature_document(raw: bytes) -> tuple[str, str]:
+    """解析 .sig 签名文件：支持 JSON（含 alg/key_id/signature）或文本 `<key_id>:<base64>` / `<base64>`。"""
+    text = raw.decode("utf-8", "replace").strip()
+    if not text:
+        raise _BadPayload("bad_signature_file")
+    if text.startswith("{"):
+        try:
+            doc = json.loads(text)
+        except Exception:
+            raise _BadPayload("bad_signature_file")
+        if not isinstance(doc, dict):
+            raise _BadPayload("bad_signature_file")
+        alg = str(doc.get("alg") or "ed25519").strip().lower()
+        if alg != "ed25519":
+            raise _BadPayload("bad_signature_file")
+        key_id = str(doc.get("key_id") or DEFAULT_SIGNING_KEY_ID).strip()
+        sig_b64 = str(doc.get("signature") or "").strip()
+    else:
+        first_line = text.splitlines()[0].strip()
+        if ":" in first_line:
+            key_id, sig_b64 = [p.strip() for p in first_line.split(":", 1)]
+        else:
+            key_id, sig_b64 = DEFAULT_SIGNING_KEY_ID, first_line
+    if not _KEY_ID_RE.fullmatch(key_id) or _decode_signature_bytes(sig_b64) is None:
+        raise _BadPayload("bad_signature_file")
+    return key_id, sig_b64
+
+
+def format_signature_document(
+    signature_b64: str,
+    key_id: str = DEFAULT_SIGNING_KEY_ID,
+    *,
+    repo: str = "",
+    version: str = "",
+    asset: str = "",
+    sha256_hex: str = "",
+) -> bytes:
+    """序列化标准 JOVQO OTA .sig 签名文件（JSON 格式）。"""
+    doc: dict[str, object] = {
+        "scheme": OTA_SIGNATURE_SCHEME,
+        "alg": "ed25519",
+        "key_id": key_id,
+        "signature": signature_b64,
+    }
+    if repo:
+        doc["repo"] = repo
+    if version:
+        doc["version"] = _version_from_tag(version) or version
+    if asset:
+        doc["asset"] = asset
+    if sha256_hex:
+        doc["sha256"] = sha256_hex.strip().lower()
+    return (json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
+def sign_ota_payload(
+    private_key,
+    repo: str,
+    version: str,
+    asset: str,
+    sha256_hex: str,
+    key_id: str = DEFAULT_SIGNING_KEY_ID,
+) -> dict[str, str]:
+    """用 Ed25519 私钥签署规范载荷，返回 {scheme, alg, key_id, signature}。"""
+    if Ed25519PrivateKey is None:
+        raise RuntimeError("cryptography Ed25519 is unavailable")
+    if isinstance(private_key, (bytes, str)):
+        raw = _decode_ed25519_key_bytes(private_key, 32)
+        if raw is None:
+            raise ValueError("invalid Ed25519 private key bytes")
+        priv = Ed25519PrivateKey.from_private_bytes(raw)
+    else:
+        priv = private_key
+    payload = build_signature_payload(repo, version, asset, sha256_hex)
+    sig_bytes = priv.sign(payload)
+    return {
+        "scheme": OTA_SIGNATURE_SCHEME,
+        "alg": "ed25519",
+        "key_id": key_id,
+        "signature": base64.b64encode(sig_bytes).decode("ascii"),
+    }
+
+
+def verify_ota_signature(
+    repo: str,
+    version: str,
+    asset: str,
+    sha256_hex: str,
+    signature_b64: str,
+    key_id: str = DEFAULT_SIGNING_KEY_ID,
+    trusted_keys: dict[str, str | bytes] | None = None,
+    revoked_key_ids: set[str] | frozenset[str] | None = None,
+) -> tuple[bool, str]:
+    """校验 JOVQO OTA Ed25519 签名。返回 (ok, reason)。
+
+    reason: ok | missing_signature | bad_signature_file | unknown_key |
+            revoked_key | signature_failed | crypto_unavailable
+    """
+    if Ed25519PublicKey is None:
+        return False, "crypto_unavailable"
+    if not signature_b64:
+        return False, "missing_signature"
+    kid = (key_id or DEFAULT_SIGNING_KEY_ID).strip()
+    if not _KEY_ID_RE.fullmatch(kid):
+        return False, "bad_signature_file"
+    revoked = set(REVOKED_KEY_IDS)
+    if revoked_key_ids:
+        revoked.update(revoked_key_ids)
+    if kid in revoked:
+        return False, "revoked_key"
+    sig_bytes = _decode_signature_bytes(signature_b64)
+    if sig_bytes is None:
+        return False, "bad_signature_file"
+    key_ring = trusted_keys if trusted_keys is not None else TRUSTED_OTA_PUBLIC_KEYS
+    if kid not in key_ring:
+        return False, "unknown_key"
+    pub_raw = _decode_ed25519_key_bytes(key_ring[kid], 32)
+    if pub_raw is None:
+        return False, "unknown_key"
+    try:
+        pub = Ed25519PublicKey.from_public_bytes(pub_raw)
+        payload = build_signature_payload(repo, version, asset, sha256_hex)
+        pub.verify(sig_bytes, payload)
+        return True, "ok"
+    except Exception:
+        return False, "signature_failed"
 
 
 class _Cancelled(Exception):
@@ -419,8 +614,19 @@ def parse_r2_manifest(raw: bytes) -> dict:
         raise _BadPayload("bad_r2_manifest")
     if not isinstance(notes, str):
         raise _BadPayload("bad_r2_manifest")
-    return {"version": version, "asset": asset, "sha256": sha256,
-            "size": size, "notes": notes[:2000]}
+    result: dict = {"version": version, "asset": asset, "sha256": sha256,
+                    "size": size, "notes": notes[:2000]}
+    if "signature" in data or "key_id" in data:
+        sig = data.get("signature")
+        key_id = data.get("key_id", DEFAULT_SIGNING_KEY_ID)
+        if (not isinstance(sig, str)
+                or _decode_signature_bytes(sig) is None
+                or not isinstance(key_id, str)
+                or not _KEY_ID_RE.fullmatch(key_id.strip())):
+            raise _BadPayload("bad_r2_manifest")
+        result["signature"] = sig.strip()
+        result["key_id"] = key_id.strip()
+    return result
 
 
 def _asset_urls(version: str) -> tuple[str, str]:
@@ -627,11 +833,17 @@ def check_latest(current_version: str, timeout: float = 10.0,
                        f"v{version}/{manifest['asset']}")
         fb_sha = fb_download + ".sha256"
         r2_download = _r2_file_url(version, manifest["asset"])
+        sig_val = str(manifest.get("signature") or "")
+        key_id = str(manifest.get("key_id") or "")
+        sig_url = (r2_download + ".sig") if sig_val else ""
+        fb_sig = (fb_download + ".sig") if sig_val else ""
         info = UpdateInfo(version, r2_download, r2_download + ".sha256",
                           notes, manifest["sha256"],
                           asset=manifest["asset"], size=manifest["size"],
                           fallback_download_url=fb_download,
-                          fallback_sha256_url=fb_sha)
+                          fallback_sha256_url=fb_sha,
+                          signature=sig_val, key_id=key_id,
+                          sig_url=sig_url, fallback_sig_url=fb_sig)
     else:
         download_url, sha256_url = _asset_urls(version)
         info = UpdateInfo(version, download_url, sha256_url, notes, "")
@@ -648,18 +860,29 @@ def verify_sha256(path: Path, expected: str) -> bool:
     return h.hexdigest().lower() == expected.strip().lower()
 
 
+def _resolve_asset_name(info: UpdateInfo) -> str:
+    if info.asset:
+        return info.asset.strip()
+    parsed = urllib.parse.urlparse(info.download_url or "")
+    base = Path(urllib.parse.unquote(parsed.path)).name
+    if base:
+        return base
+    return _ASSET_NAME_TEMPLATE.format(version=_version_from_tag(info.version) or info.version)
+
+
 def _download_verified_detailed(info: UpdateInfo, dest_dir: Path,
                                 timeout: float = 120.0, progress=None,
-                                cancel_event=None) -> tuple[Path | None, str, str, int]:
-    """下载+校验。返回 (路径|None, reason, detail, total_bytes)。
-    reason: ok|cancelled|missing_sha256|bad_checksum_file|checksum_failed|download_failed。
+                                cancel_event=None,
+                                trusted_keys: dict[str, str | bytes] | None = None,
+                                require_signature: bool = False,
+                                revoked_key_ids: set[str] | frozenset[str] | None = None) -> tuple[Path | None, str, str, int]:
+    """下载+校验（SHA-256 + Ed25519 签名）。返回 (路径|None, reason, detail, total_bytes)。
+    reason: ok|cancelled|missing_sha256|bad_checksum_file|checksum_failed|
+            missing_signature|bad_signature_file|unknown_key|revoked_key|
+            signature_failed|download_failed。
     detail: ok 时为成功来源（direct/镜像域名）；失败时为各来源失败摘要或
-    digest_mismatch。失败/取消一律删除残留；阶段事件在此发出
-    （downloading/verifying/failed/cancelled）。
-    .sha256 与 exe 都沿来源链（镜像→直连最后）尝试，某来源传输失败/超时/中断
-    就换下一个重下（进度 downloaded 归零重发）；但校验不一致（.sha256
-    内容与 digest 不符、或下载文件哈希不符）一律立即拒绝并删文件，
-    不换源、不安装——镜像只是传输通道，校验标准不放松。"""
+    digest_mismatch / 签名拒绝明细。失败/取消一律删除残留；阶段事件在此发出
+    （downloading/verifying/failed/cancelled）。"""
     if not info.sha256_url or not info.download_url:
         _emit(progress, "failed", version=info.version, reason="missing_sha256")
         return None, "missing_sha256", "", 0
@@ -673,6 +896,13 @@ def _download_verified_detailed(info: UpdateInfo, dest_dir: Path,
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / _DOWNLOAD_NAME
     downloaded = total = 0
+    enforce_sig = bool(
+        require_signature
+        or trusted_keys is not None
+        or info.signature
+        or info.sig_url
+        or TRUSTED_OTA_PUBLIC_KEYS
+    )
     try:
         if _is_cancelled(cancel_event):
             raise _Cancelled
@@ -707,6 +937,32 @@ def _download_verified_detailed(info: UpdateInfo, dest_dir: Path,
                   reason="checksum_failed")
             return None, "checksum_failed", "digest_mismatch", 0
         expected = digest or expected_from_file
+
+        # 若启用签名验证，先提前拿到签名（manifest 内联或下载 .sig），防无效包浪费流量
+        sig_key_id = (info.key_id or DEFAULT_SIGNING_KEY_ID).strip()
+        sig_b64 = (info.signature or "").strip()
+        if enforce_sig and not sig_b64:
+            sig_url = info.sig_url or (info.download_url + ".sig")
+            fb_sig_url = info.fallback_sig_url or (
+                (info.fallback_download_url + ".sig") if info.fallback_download_url else ""
+            )
+            try:
+                (sig_key_id, sig_b64), _sig_src, _sf = _fetch_validated(
+                    sig_url, min(timeout, _SHA_FETCH_TIMEOUT),
+                    parse_signature_document, cancel_event=cancel_event,
+                    direct_timeout=_DIRECT_TIMEOUT,
+                    fallback_url=fb_sig_url)
+            except _FetchFailed as e:
+                dest.unlink(missing_ok=True)
+                if e.failures and all(
+                        f.endswith(":bad_signature_file") for f in e.failures):
+                    _emit(progress, "failed", version=info.version,
+                          reason="bad_signature_file")
+                    return None, "bad_signature_file", "; ".join(e.failures), 0
+                _emit(progress, "failed", version=info.version,
+                      reason="missing_signature")
+                return None, "missing_signature", "; ".join(e.failures), 0
+
         if _is_cancelled(cancel_event):
             raise _Cancelled
         failures: list[str] = []
@@ -783,6 +1039,19 @@ def _download_verified_detailed(info: UpdateInfo, dest_dir: Path,
             _emit(progress, "failed", downloaded, total, version=info.version,
                   reason="checksum_failed")
             return None, "checksum_failed", "", total
+        if enforce_sig:
+            asset_name = _resolve_asset_name(info)
+            sig_ok, sig_reason = verify_ota_signature(
+                REPO, info.version, asset_name, expected,
+                sig_b64, sig_key_id,
+                trusted_keys=trusted_keys,
+                revoked_key_ids=revoked_key_ids,
+            )
+            if not sig_ok:
+                dest.unlink(missing_ok=True)
+                _emit(progress, "failed", downloaded, total,
+                      version=info.version, reason=sig_reason)
+                return None, sig_reason, f"key_id={sig_key_id}", total
         return dest, "ok", source, total
     except _Cancelled:
         dest.unlink(missing_ok=True)
@@ -798,12 +1067,17 @@ def _download_verified_detailed(info: UpdateInfo, dest_dir: Path,
 
 def download_verified(info: UpdateInfo, dest_dir: Path,
                       timeout: float = 120.0, progress=None,
-                      cancel_event=None) -> Path | None:
-    """下载 exe 并校验 SHA-256，通过返回路径；无校验地址/校验失败/下载失败/
-    用户取消一律删除残留并返回 None（拒绝替换）。要区分原因用 apply_update。"""
+                      cancel_event=None,
+                      trusted_keys: dict[str, str | bytes] | None = None,
+                      require_signature: bool = False,
+                      revoked_key_ids: set[str] | frozenset[str] | None = None) -> Path | None:
+    """下载 exe 并校验 SHA-256（及可选/强制 Ed25519 签名），通过返回路径；
+    校验失败/签名无效/下载失败/用户取消一律删除残留并返回 None（拒绝替换）。"""
     path, _reason, _detail, _total = _download_verified_detailed(
         info, dest_dir, timeout=timeout, progress=progress,
-        cancel_event=cancel_event)
+        cancel_event=cancel_event, trusted_keys=trusted_keys,
+        require_signature=require_signature,
+        revoked_key_ids=revoked_key_ids)
     return path
 
 
@@ -816,6 +1090,33 @@ def make_backup_path(current_exe: Path, now: datetime | None = None) -> Path:
         cand = base.with_name(f"{base.name}-{i}")
         i += 1
     return cand
+
+
+def rollback_from_backup(current_exe: Path, backup_exe: Path) -> dict:
+    """显式回滚：校验备份文件存在后原子恢复 current_exe，并核对恢复后 SHA-256 一致。"""
+    current_exe = Path(current_exe)
+    backup_exe = Path(backup_exe)
+    if not backup_exe.is_file():
+        return {"status": "failed", "reason": "backup_not_found",
+                "backup": str(backup_exe)}
+    h = hashlib.sha256()
+    with open(backup_exe, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    expected = h.hexdigest()
+    tmp = current_exe.with_name(current_exe.name + ".rollback-tmp")
+    try:
+        shutil.copy2(backup_exe, tmp)
+        tmp.replace(current_exe)
+        if not verify_sha256(current_exe, expected):
+            return {"status": "failed", "reason": "rollback_verify_failed",
+                    "backup": str(backup_exe)}
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        return {"status": "failed", "reason": type(e).__name__,
+                "backup": str(backup_exe)}
+    return {"status": "rolled_back", "backup": str(backup_exe),
+            "target": str(current_exe), "sha256": expected}
 
 
 def build_updater_script(current_exe: Path, new_exe: Path, backup_exe: Path) -> str:
@@ -871,13 +1172,17 @@ def apply_update(info: UpdateInfo, current_exe: Path, current_version: str,
                  confirmed: bool = False, dest_dir: Path | None = None,
                  mode: str = "auto", launcher=None, replace_fn=None,
                  timeout: float = 120.0, progress=None,
-                 cancel_event=None) -> dict:
+                 cancel_event=None,
+                 trusted_keys: dict[str, str | bytes] | None = None,
+                 require_signature: bool = False,
+                 revoked_key_ids: set[str] | frozenset[str] | None = None) -> dict:
     """确认门入口。confirmed 不是 True → 直接拒绝（不联网、不动文件）。
     mode: auto=Windows 走替换脚本（运行中 exe 无法自覆盖，脚本等退出后替换），
           其它平台 direct；script=强制生成 .bat 交 launcher 启动（launcher 缺省
           用 subprocess.Popen）；direct=Python 内备份替换回滚。
     返回 status: refused(reason=not_confirmed|missing_sha256|not_newer|
-    bad_checksum_file|checksum_failed|download_failed|launcher_failed) |
+    bad_checksum_file|checksum_failed|missing_signature|bad_signature_file|
+    unknown_key|revoked_key|signature_failed|download_failed|launcher_failed) |
     cancelled | updated | rolled_back | scheduled。"""
     if confirmed is not True:
         _emit(progress, "failed", version=info.version, reason="not_confirmed")
@@ -894,9 +1199,18 @@ def apply_update(info: UpdateInfo, current_exe: Path, current_version: str,
         return {"status": "cancelled", "reason": "cancelled"}
     current_exe = Path(current_exe)
     dest_dir = Path(dest_dir) if dest_dir else current_exe.parent
+    sig_enforced = bool(
+        require_signature
+        or trusted_keys is not None
+        or info.signature
+        or info.sig_url
+        or TRUSTED_OTA_PUBLIC_KEYS
+    )
     new_exe, reason, detail, total = _download_verified_detailed(
         info, dest_dir, timeout=timeout, progress=progress,
-        cancel_event=cancel_event)
+        cancel_event=cancel_event, trusted_keys=trusted_keys,
+        require_signature=require_signature,
+        revoked_key_ids=revoked_key_ids)
     if new_exe is None:
         if reason == "cancelled":
             return {"status": "cancelled", "reason": "cancelled"}
@@ -930,13 +1244,14 @@ def apply_update(info: UpdateInfo, current_exe: Path, current_version: str,
                     "detail": type(e).__name__}
         return {"status": "scheduled", "backup": str(backup_exe),
                 "script": str(script), "version": info.version,
-                "source": detail}
+                "source": detail, "signature_verified": sig_enforced}
     result = _direct_replace(current_exe, new_exe, backup_exe,
                              replace_fn=replace_fn, progress=progress,
                              cancel_event=cancel_event,
                              version=info.version, total=total)
     result["version"] = info.version
     result["source"] = detail
+    result["signature_verified"] = sig_enforced
     if result["status"] in ("updated", "cancelled"):
         new_exe.unlink(missing_ok=True)
     return result

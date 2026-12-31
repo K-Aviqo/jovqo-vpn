@@ -103,8 +103,13 @@ from core.models import (
 from core.paths import AppPaths
 from core.qr_scanner import QrScanError, decode_qr_from_camera, decode_qr_from_image_file
 from core.components import ComponentError, component_status, download_geo_full, download_singbox
-from core.connection_state import ConnectionState, humanize_failure
-from core.diagnostics import build_diagnostic_text
+from core.connection_state import (
+    ConnectionState,
+    ConnectionStateMachine,
+    InvalidStateTransitionError,
+    humanize_failure,
+)
+from core.diagnostics import build_diagnostic_text, run_diagnostics
 from core.reconnect import ReconnectManager
 from core.redact import redact_obj, redact_text
 from core.rule_subscription import (
@@ -454,8 +459,10 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._shutdown_done = False
         self._page_fade_anim: QPropertyAnimation | None = None
+        self._state_machine = ConnectionStateMachine()
         self._conn_state = ConnectionState.DISCONNECTED
         self._last_failure = ""
+        self._last_leak_report = None
 
         if not self._get_selected_node() and self._nodes:
             self._settings.selected_node_id = self._nodes[0].id
@@ -1837,12 +1844,17 @@ class MainWindow(QMainWindow):
             self._core_metric.set_value(f"{self._runner.active_core_name} (PID {pid})", self._last_watchdog_status)
 
     def _set_conn_state(self, state: ConnectionState, failure: str = "") -> None:
-        self._conn_state = state
+        try:
+            self._state_machine.transition_to(state, event="ui", reason=failure)
+        except InvalidStateTransitionError as exc:
+            self._log_store.append(f"[状态机守卫] 拒绝非法状态转移: {exc}", source="CLIENT", level="WARN")
+            return
+        self._conn_state = self._state_machine.state
         if failure:
             self._last_failure = failure
         tray = getattr(self, "_tray", None)
         if tray is not None:
-            tray.setToolTip(f"{APP_NAME} · {state.label}")
+            tray.setToolTip(f"{APP_NAME} · {self._conn_state.label}")
 
     def _cleanup_failed_connection(self, raw_reason: str) -> tuple[str, str, str]:
         """失败自动清理：停核心/TUN、系统代理指回原状不留死端口、KS 状态明说。"""
@@ -1905,9 +1917,26 @@ class MainWindow(QMainWindow):
             "节点协议": node.get_protocol().label if node else "-",
             "本地端口": f"HTTP {self._settings.http_port} / SOCKS {self._settings.socks_port}",
         }
-        text = build_diagnostic_text(info, [e.format_line() for e in self._log_store.get_all()])
+        wd = getattr(self, "_watchdog", None)
+        wd_summary = (
+            {"total_restarts": wd.total_restarts, "peak_rss_mb": wd.peak_rss_bytes / (1024 * 1024)}
+            if wd is not None else None
+        )
+        leak_rep = getattr(self, "_last_leak_report", None)
+        leak_summary = {"status": leak_rep.status, "summary": leak_rep.summary} if leak_rep is not None else None
+        report = run_diagnostics(
+            info,
+            [e.format_line() for e in self._log_store.get_all()],
+            http_port=int(self._settings.http_port),
+            socks_port=int(self._settings.socks_port),
+            proxy_running=self._runner.is_running,
+            state_snapshot=self._state_machine.snapshot(),
+            leak_summary=leak_summary,
+            watchdog_summary=wd_summary,
+        )
+        text = report.format_text()
         QApplication.clipboard().setText(text)
-        self._log_store.append("一键诊断已复制到剪贴板（已打码，可直接粘贴发送）", source="CLIENT", level="INFO")
+        self._log_store.append("一键诊断已复制到剪贴板（已打码并脱敏自验，可直接粘贴发送）", source="CLIENT", level="INFO")
         tray = getattr(self, "_tray", None)
         if tray is not None:
             tray.showMessage(APP_NAME, "诊断已复制（已打码）", QSystemTrayIcon.MessageIcon.Information, 2500)
@@ -2926,6 +2955,9 @@ class MainWindow(QMainWindow):
         reason = str(result.get("reason") or status)
         if reason == "checksum_failed":
             msg = "软件更新：SHA-256 校验失败，已拒绝替换，当前版本不受影响"
+        elif reason in ("signature_failed", "missing_signature", "bad_signature_file",
+                        "unknown_key", "revoked_key"):
+            msg = "软件更新：Ed25519 签名验证失败，更新包可能被篡改或来源不可信，已拒绝替换"
         elif reason in ("download_failed", "bad_checksum_file", "launcher_failed"):
             msg = "软件更新：下载失败，已拒绝替换，当前版本不受影响"
         elif reason == "missing_sha256":
@@ -3464,6 +3496,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="dns-leak-test").start()
 
     def _on_dns_leak_ready_ui(self, report: DnsLeakReport) -> None:
+        self._last_leak_report = report
         self._dns_test_btn.setEnabled(True)
         self._dns_test_btn.setText("一键 DNS 防泄漏检测")
 

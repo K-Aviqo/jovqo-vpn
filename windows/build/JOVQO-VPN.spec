@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""JOVQO VPN v4.3.3 PyInstaller 单文件 EXE 瘦身打包配置（作者：JOVQO）。
+"""JOVQO VPN v4.3.4 PyInstaller 单文件 EXE 瘦身打包配置（作者：JOVQO）。
 
 瘦身策略：
 - 剔除运行时无需加载的开发文档（docs/PORTING_MACOS_ANDROID.md）与全部未使用的 Qt / 标准库子模块；

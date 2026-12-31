@@ -19,7 +19,7 @@ from core.legacy_compat import normalize_tun_interface_name
 APP_NAME = "JOVQO VPN"
 # 版本号唯一来源：关于页显示、OTA 检查、打包版本信息都以此为准；
 # 发版先改这里再打 GitHub tag（vX.Y.Z 与之对应）。
-APP_VERSION = "4.3.3"
+APP_VERSION = "4.3.4"
 APP_AUTHOR = "JOVQO"
 
 PLACEHOLDER_UUID = "00000000-0000-0000-0000-000000000000"
